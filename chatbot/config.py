@@ -84,7 +84,7 @@ class Settings:
 def load_settings() -> Settings:
     data_dir = Path(os.getenv("DATA_DIR", str(BASE_DIR / "data"))).resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
-    model = os.getenv("LLM_MODEL", "gemini-3.8-flash").strip()
+    model = os.getenv("LLM_MODEL", "gemini-3.5-flash-lite").strip()
     return Settings(
         bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
         llm_api_key=(os.getenv("LLM_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip(),
