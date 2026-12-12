@@ -48,14 +48,15 @@ COMMANDS = [
 
 async def _handle_health(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     with contextlib.suppress(Exception):
-        await asyncio.wait_for(reader.read(1024), timeout=2.0)
+        req = await asyncio.wait_for(reader.read(1024), timeout=2.0)
+        is_head = req.lstrip().upper().startswith(b"HEAD ")
         body = b'{"status":"ok"}\n'
         resp = (
             b"HTTP/1.1 200 OK\r\n"
             b"Content-Type: application/json\r\n"
             + f"Content-Length: {len(body)}\r\n".encode()
             + b"Connection: close\r\n\r\n"
-            + body
+            + (b"" if is_head else body)
         )
         writer.write(resp)
         await writer.drain()
