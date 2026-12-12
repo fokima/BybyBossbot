@@ -1,0 +1,123 @@
+"""Entrypoint: python main.py"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import sys
+
+from telegram import BotCommand, Update
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    CallbackQueryHandler,
+    CommandHandler,
+    MessageHandler,
+    filters,
+)
+
+from chatbot import handlers as h
+from chatbot.brain import Brain
+from chatbot.config import load_settings
+from chatbot.conversation import Conversation
+from chatbot.llm import LLMClient
+from chatbot.nudger import run_nudger
+from chatbot.storage import Store
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+    datefmt="%H:%M:%S",
+)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logger = logging.getLogger("chatbot")
+
+COMMANDS = [
+    BotCommand("start", "baat shuru karo"),
+    BotCommand("persona", "kis se baat karni hai choose karo"),
+    BotCommand("nickname", "tumhe kya bulaye"),
+    BotCommand("memory", "bot ko tumhare baare me kya yaad hai"),
+    BotCommand("reset", "chat fresh start"),
+    BotCommand("forget", "sab kuch bhool jao"),
+    BotCommand("nudges", "khud se msg on/off"),
+    BotCommand("help", "help"),
+]
+
+
+def build_app() -> Application:
+    settings = load_settings()
+    missing = [k for k, v in {
+        "TELEGRAM_BOT_TOKEN": settings.bot_token, "LLM_API_KEY": settings.llm_api_key,
+    }.items() if not v]
+    if missing:
+        logger.error("Missing env vars: %s (copy .env.example to .env)", ", ".join(missing))
+        sys.exit(1)
+
+    store = Store(settings.db_path)
+    llm = LLMClient(
+        api_key=settings.llm_api_key, base_url=settings.llm_base_url,
+        model=settings.llm_model, fallback_model=settings.llm_fallback_model,
+        temperature=settings.llm_temperature, max_tokens=settings.llm_max_tokens,
+        timeout=settings.llm_timeout,
+    )
+    brain = Brain(settings, store, llm)
+    ctx = h.AppCtx(settings=settings, store=store, brain=brain,
+                   convo=Conversation(settings, store, brain))
+
+    async def post_init(app: Application) -> None:
+        await store.open()
+        app.bot_data["ctx"] = ctx
+        with contextlib.suppress(Exception):
+            await app.bot.set_my_commands(COMMANDS)
+        app.bot_data["nudger"] = asyncio.create_task(run_nudger(ctx, app.bot))
+        me = await app.bot.get_me()
+        logger.info("Bot @%s up | model=%s | db=%s", me.username, settings.llm_model,
+                    settings.db_path)
+
+    async def post_shutdown(app: Application) -> None:
+        task = app.bot_data.get("nudger")
+        if task:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        await llm.close()
+        await store.close()
+
+    app = (
+        ApplicationBuilder()
+        .token(settings.bot_token)
+        .concurrent_updates(True)
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
+        .build()
+    )
+
+    app.add_handler(CommandHandler("start", h.cmd_start))
+    app.add_handler(CommandHandler("help", h.cmd_help))
+    app.add_handler(CommandHandler("persona", h.cmd_persona))
+    app.add_handler(CommandHandler("reset", h.cmd_reset))
+    app.add_handler(CommandHandler("forget", h.cmd_forget))
+    app.add_handler(CommandHandler("memory", h.cmd_memory))
+    app.add_handler(CommandHandler("nickname", h.cmd_nickname))
+    app.add_handler(CommandHandler("nudges", h.cmd_nudges))
+    app.add_handler(CommandHandler("stats", h.cmd_stats))
+    app.add_handler(CommandHandler("broadcast", h.cmd_broadcast))
+    app.add_handler(CommandHandler("ban", h.cmd_ban))
+    app.add_handler(CommandHandler("unban", h.cmd_unban))
+    app.add_handler(CallbackQueryHandler(h.on_persona_button, pattern=r"^persona:"))
+    app.add_handler(MessageHandler(
+        (~filters.COMMAND) & (~filters.StatusUpdate.ALL) & (~filters.UpdateType.EDITED),
+        h.on_message,
+    ))
+    app.add_error_handler(h.on_error)
+    return app
+
+
+def main() -> None:
+    app = build_app()
+    app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
+
+
+if __name__ == "__main__":
+    main()

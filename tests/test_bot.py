@@ -1,0 +1,210 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from chatbot.brain import Brain, _history_to_messages
+from chatbot.config import load_settings
+from chatbot.handlers import AppCtx, is_triggered, rate_ok, strip_mention
+from chatbot.humanizer import parse_reply, strip_markdown, typing_delay
+from chatbot.nudger import in_quiet_hours
+from chatbot.personas import PERSONAS, get_persona
+from chatbot.prompts import build_system_prompt
+from chatbot.storage import Store, Turn
+
+
+# ------------------------------------------------------------- humanizer
+def test_reaction_and_bubbles() -> None:
+    p = parse_reply("[react:😂]\nhaha pagal\nye kya tha", "Riya")
+    assert p.reaction is None  # 😂 isn't an allowed Telegram reaction -> dropped
+    assert [b.text for b in p.bubbles] == ["haha pagal", "ye kya tha"]
+
+
+def test_allowed_reaction_only() -> None:
+    p = parse_reply("[react:🔥]", "Riya")
+    assert p.reaction == "🔥"
+    assert p.bubbles == []
+
+
+def test_reaction_with_variation_selector() -> None:
+    p = parse_reply("[react:❤️] aww", "Riya")
+    assert p.reaction == "❤"
+    assert p.bubbles[0].text == "aww"
+
+
+def test_markdown_and_name_prefix_stripped() -> None:
+    p = parse_reply("Riya: **arey** yaar\n- *sach* me?", "Riya")
+    assert [b.text for b in p.bubbles] == ["arey yaar", "sach me?"]
+
+
+def test_ai_tells_removed_but_never_empty() -> None:
+    p = parse_reply("As an AI I can't feel\nhaha chill kar", "Riya")
+    assert [b.text for b in p.bubbles] == ["haha chill kar"]
+    p2 = parse_reply("As an AI language model, no", "Riya")
+    assert p2.bubbles
+
+
+def test_too_many_lines_are_merged() -> None:
+    p = parse_reply("\n".join(f"line {i}" for i in range(10)), "Riya")
+    assert len(p.bubbles) == 4
+    assert "line 9" in p.bubbles[-1].text
+
+
+def test_code_blocks_preserved() -> None:
+    raw = "ye dekh\n```python\nprint('hi')\n```\nsimple h"
+    p = parse_reply(raw, "Aarav")
+    assert [(b.text, b.is_code) for b in p.bubbles] == [
+        ("ye dekh", False), ("print('hi')", True), ("simple h", False)
+    ]
+
+
+def test_long_text_chunked() -> None:
+    p = parse_reply("word " * 2000, "Riya")
+    assert all(len(b.text) <= 4000 for b in p.bubbles)
+    assert len(p.bubbles) >= 2
+
+
+def test_strip_markdown_keeps_math() -> None:
+    assert strip_markdown("2 * 3 * 4") == "2 * 3 * 4"
+
+
+def test_typing_delay_bounds() -> None:
+    assert 0.7 <= typing_delay("hi", 18, 6) <= 6
+    assert typing_delay("x" * 1000, 18, 6) <= 6
+
+
+# --------------------------------------------------------------- prompts
+def test_system_prompt_contents() -> None:
+    persona = get_persona("aarav")
+    sp = build_system_prompt(persona, user_name="Rahul", nickname="", profile="- likes cricket",
+                             summary="", tz_offset_minutes=330, gap_seconds=0, is_group=False)
+    assert "Aarav" in sp and "Rahul" in sp and "likes cricket" in sp
+    assert "ladka" in sp
+    assert "{" not in sp.split("REACTION")[0]  # no unformatted placeholders
+
+
+def test_all_personas_valid() -> None:
+    for p in PERSONAS.values():
+        assert p.gender in {"f", "m"} and p.greeting
+    assert get_persona("nope").key == "riya"
+
+
+def test_history_merges_and_starts_with_user() -> None:
+    turns = [Turn("assistant", "hey"), Turn("user", "a", "Ram"), Turn("user", "b", "Shyam"),
+             Turn("assistant", "c")]
+    msgs = _history_to_messages(turns, is_group=True)
+    assert msgs[0] == {"role": "user", "content": "Ram: a\nShyam: b"}
+    assert msgs[1]["role"] == "assistant"
+
+
+# --------------------------------------------------------------- nudger
+@pytest.mark.parametrize(("hour", "quiet"), [(23, True), (2, True), (9, False), (15, False)])
+def test_quiet_hours(hour: int, quiet: bool) -> None:
+    assert in_quiet_hours(hour, 23, 9) is quiet
+
+
+# ------------------------------------------------------------- handlers
+def _msg(text: str, reply_from: int | None = None) -> Any:
+    reply = None
+    if reply_from is not None:
+        reply = SimpleNamespace(from_user=SimpleNamespace(id=reply_from))
+    return SimpleNamespace(text=text, caption=None, reply_to_message=reply)
+
+
+def test_group_trigger_rules() -> None:
+    assert is_triggered(_msg("hey @RiyaBot kya haal"), "RiyaBot", 1, "Riya")
+    assert is_triggered(_msg("ok", reply_from=1), "RiyaBot", 1, "Riya")
+    assert is_triggered(_msg("riya tu bata"), "RiyaBot", 1, "Riya")
+    assert not is_triggered(_msg("periyar"), "RiyaBot", 1, "Riya")
+    assert not is_triggered(_msg("random"), "RiyaBot", 1, "Riya")
+    assert strip_mention("@RiyaBot hi", "RiyaBot") == "hi"
+
+
+def test_rate_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "3")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    s = load_settings()
+    ctx = AppCtx(settings=s, store=None, brain=None, convo=None)  # type: ignore[arg-type]
+    assert [rate_ok(ctx, 7) for _ in range(4)] == [True, True, True, False]
+
+
+# ------------------------------------------------------- brain end-to-end
+class FakeLLM:
+    def __init__(self) -> None:
+        self.calls: list[list[dict[str, Any]]] = []
+
+    async def chat(self, messages: list[dict[str, Any]], **kw: Any) -> str:
+        self.calls.append(messages)
+        content = messages[-1]["content"]
+        if isinstance(content, str) and content.startswith("Tu ek memory-keeper"):
+            return "- naam Rahul\n- Pune me rehta h"
+        if isinstance(content, str) and content.startswith("Neeche ek chat"):
+            return "pehle cricket ki baat hui"
+        return "[react:😁]\n**haha** sahi h\nfir kya hua"
+
+
+async def test_brain_reply_memory_and_summary(monkeypatch: pytest.MonkeyPatch,
+                                              tmp_path: Path) -> None:
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SUMMARIZE_AFTER", "8")
+    monkeypatch.setenv("HISTORY_TURNS", "4")
+    s = load_settings()
+    store = Store(s.db_path)
+    await store.open()
+    llm = FakeLLM()
+    brain = Brain(s, store, llm)  # type: ignore[arg-type]
+    user = await store.upsert_user(42, "Rahul", "rahul")
+    await store.ensure_chat(42, False)
+
+    for i in range(6):
+        parsed = await brain.reply(chat_id=42, user=user, is_group=False, stored_text=f"msg {i}")
+        await store.touch_user_message(42)
+        await asyncio.sleep(0.05)
+        assert parsed.reaction == "😁"
+        assert [b.text for b in parsed.bubbles] == ["haha sahi h", "fir kya hua"]
+
+    # Background maintenance: let tasks finish.
+    for _ in range(20):
+        if not brain._bg:
+            break
+        await asyncio.sleep(0.05)
+
+    fresh = await store.get_user(42)
+    assert fresh and "Rahul" in fresh.profile
+    chat = await store.get_chat(42)
+    assert chat["summary"] == "pehle cricket ki baat hui"
+    # 12 messages were written; old ones were summarized + pruned.
+    assert len(await store.recent(42, 100)) < 12
+
+    # The system prompt for the next call carries the memory.
+    await brain.reply(chat_id=42, user=fresh, is_group=False, stored_text="yaad h?")
+    sys_prompts = [c[0]["content"] for c in llm.calls if c[0]["role"] == "system"]
+    assert "Pune" in sys_prompts[-1]
+    assert "pehle cricket" in sys_prompts[-1]
+
+    # Images go to the last user turn as multimodal parts.
+    img = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}]
+    await brain.reply(chat_id=42, user=fresh, is_group=False, stored_text="[photo]",
+                      image_parts=img)
+    last = next(c[-1]["content"] for c in reversed(llm.calls) if c[0]["role"] == "system")
+    assert isinstance(last, list) and last[1]["type"] == "image_url"
+    await store.close()
+
+
+async def test_store_nudge_candidates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    store = Store(tmp_path / "t.db")
+    await store.open()
+    await store.upsert_user(1, "A", "a")
+    for _ in range(5):
+        await store.touch_user_message(1)
+    await store.set_user_field(1, "last_user_at", 1000.0)
+    assert [u.user_id for u in await store.nudge_candidates(3600)] == [1]
+    await store.set_user_field(1, "last_nudge_at", 2000.0)
+    assert await store.nudge_candidates(3600) == []
+    stats = await store.stats()
+    assert stats["users"] == 1
+    await store.close()
