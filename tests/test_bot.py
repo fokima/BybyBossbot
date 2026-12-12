@@ -208,3 +208,35 @@ async def test_store_nudge_candidates(monkeypatch: pytest.MonkeyPatch, tmp_path:
     stats = await store.stats()
     assert stats["users"] == 1
     await store.close()
+
+
+async def test_health_handler() -> None:
+    import main
+
+    class FakeReader:
+        async def read(self, n: int) -> bytes:
+            return b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"
+
+    class FakeWriter:
+        def __init__(self) -> None:
+            self.buf = bytearray()
+            self.closed = False
+
+        def write(self, data: bytes) -> None:
+            self.buf.extend(data)
+
+        async def drain(self) -> None:
+            pass
+
+        def close(self) -> None:
+            self.closed = True
+
+        async def wait_closed(self) -> None:
+            pass
+
+    w = FakeWriter()
+    await main._handle_health(FakeReader(), w)  # type: ignore[arg-type]
+    raw = bytes(w.buf)
+    assert raw.startswith(b"HTTP/1.1 200 OK\r\n")
+    assert b'{"status":"ok"}' in raw
+    assert w.closed is True

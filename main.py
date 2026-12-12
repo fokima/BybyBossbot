@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import sys
 
 from telegram import BotCommand, Update
@@ -45,6 +46,34 @@ COMMANDS = [
 ]
 
 
+async def _handle_health(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(reader.read(1024), timeout=2.0)
+        body = b'{"status":"ok"}\n'
+        resp = (
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\n".encode()
+            + b"Connection: close\r\n\r\n"
+            + body
+        )
+        writer.write(resp)
+        await writer.drain()
+    with contextlib.suppress(Exception):
+        writer.close()
+        await writer.wait_closed()
+
+
+async def _start_health_server() -> asyncio.Server | None:
+    raw = os.getenv("PORT", "").strip()
+    if not raw.isdigit():
+        return None
+    port = int(raw)
+    server = await asyncio.start_server(_handle_health, "0.0.0.0", port)
+    logger.info("Health server listening on 0.0.0.0:%d", port)
+    return server
+
+
 def build_app() -> Application:
     settings = load_settings()
     missing = [k for k, v in {
@@ -71,11 +100,17 @@ def build_app() -> Application:
         with contextlib.suppress(Exception):
             await app.bot.set_my_commands(COMMANDS)
         app.bot_data["nudger"] = asyncio.create_task(run_nudger(ctx, app.bot))
+        app.bot_data["health_server"] = await _start_health_server()
         me = await app.bot.get_me()
         logger.info("Bot @%s up | model=%s | db=%s", me.username, settings.llm_model,
                     settings.db_path)
 
     async def post_shutdown(app: Application) -> None:
+        server = app.bot_data.get("health_server")
+        if server is not None:
+            server.close()
+            with contextlib.suppress(Exception):
+                await server.wait_closed()
         task = app.bot_data.get("nudger")
         if task:
             task.cancel()
