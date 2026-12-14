@@ -78,6 +78,8 @@ class Settings:
     tz_offset_minutes: int
     # storage / admin
     db_path: Path
+    mongo_uri: str = ""
+    mongo_db: str = "tgchatbot"
     admin_ids: set[int] = field(default_factory=set)
 
 
@@ -116,5 +118,7 @@ def load_settings() -> Settings:
         quiet_end_hour=_int("QUIET_END_HOUR", 9),
         tz_offset_minutes=_int("TZ_OFFSET_MINUTES", 330),
         db_path=data_dir / os.getenv("DB_FILE", "chatbot.db"),
+        mongo_uri=os.getenv("MONGO_URI", "").strip(),
+        mongo_db=os.getenv("MONGO_DB", "tgchatbot").strip() or "tgchatbot",
         admin_ids=_ids("ADMIN_IDS"),
     )

@@ -85,7 +85,7 @@ def build_app() -> Application:
         logger.error("Missing env vars: %s (copy .env.example to .env)", ", ".join(missing))
         sys.exit(1)
 
-    store = Store(settings.db_path)
+    store = Store(settings.db_path, mongo_uri=settings.mongo_uri, mongo_db=settings.mongo_db)
     llm = LLMClient(
         api_key=settings.llm_api_key, base_url=settings.llm_base_url,
         model=settings.llm_model, fallback_model=settings.llm_fallback_model,
