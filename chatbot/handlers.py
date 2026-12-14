@@ -11,7 +11,7 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
-from telegram.constants import ChatType
+from telegram.constants import ChatMemberStatus, ChatType
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
@@ -20,7 +20,7 @@ from .config import Settings
 from .conversation import Conversation, Pending, typing
 from .llm import LLMError
 from .media import describe_non_text, photo_parts, transcribe_voice
-from .personas import PERSONAS, get_persona
+from .personas import get_persona, random_about
 from .storage import Store, UserRow
 
 logger = logging.getLogger("chatbot.handlers")
@@ -84,7 +84,11 @@ def strip_mention(text: str, bot_username: str) -> str:
 
 
 async def _send_event(
-    ctx: AppCtx, update: Update, user: UserRow, instruction: str
+    ctx: AppCtx,
+    update: Update,
+    user: UserRow,
+    instruction: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
 ) -> None:
     chat = update.effective_chat
     msg = update.effective_message
@@ -101,10 +105,10 @@ async def _send_event(
         except LLMError:
             logger.exception("event reply failed")
             p = get_persona(user.persona, ctx.settings.default_persona)
-            await msg.reply_text(random.choice(p.greeting))
+            await msg.reply_text(random.choice(p.greeting), reply_markup=reply_markup)
             return
         parsed.reaction = None
-        await ctx.convo.deliver(bot, chat.id, parsed)
+        await ctx.convo.deliver(bot, chat.id, parsed, reply_markup=reply_markup)
 
 
 # --------------------------------------------------------------- messages
@@ -192,13 +196,35 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 # --------------------------------------------------------------- commands
-def _persona_keyboard(current: str) -> InlineKeyboardMarkup:
-    rows = []
-    for p in PERSONAS.values():
-        mark = " ✓" if p.key == current else ""
-        rows.append([InlineKeyboardButton(
-            f"{p.emoji} {p.name} — {p.tagline}{mark}", callback_data=f"persona:{p.key}"
-        )])
+_WELCOME_LINES = (
+    "heyy {name}, welcome to the group 🌸 kya scene?",
+    "oye {name} aaya/aayi! welcome yaar, chill karo yaha ✨",
+    "aao {name} ji, swagat h 😂 chai paani laau?",
+    "heyy {name}! group me welcome, mast baat karo sabse",
+    "lo {name} bhi aa gaye, ab maza aayega 👀 welcome!",
+    "hii {name} 🌸 welcome! apna intro to do zara",
+    "welcome {name}! yaha sab chill log h, aaram se baitho ☕",
+    "arey {name}!! badi der kar di aane me, welcome 😄",
+    "namaste {name}, group me swagat h aapka 🙏✨",
+    "heyy {name}, new entry! kya haal chaal?",
+    "welcome {name} ❤️ boring mat hona bas, baaki sab set h",
+    "aa gaye {name} ji, chalo ab group zinda hua 😅 welcome!",
+    "hiii {name}, welcome to the squad 🌸",
+    "oye {name}, welcome!! kaha se ho batao zara",
+    "swagat h {name} ✨ chill vibes only yaha",
+)
+
+
+def _start_keyboard(bot_username: str) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if bot_username:
+        rows.append([
+            InlineKeyboardButton(
+                "Add me to a Group ➕",
+                url=f"https://t.me/{bot_username}?startgroup=true",
+            )
+        ])
+    rows.append([InlineKeyboardButton("About Venu 🌸", callback_data="about")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -212,12 +238,13 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if user.msg_count == 0:
         instruction = (
             "naya banda/bandi aaya hai, pehli baar baat ho rahi hai (usne /start dabaya). "
-            "Ek normal insaan ki tarah casually hi bol, apna naam bata, aur uska naam ya haal pooch. "
-            "Bot jaisa welcome message bilkul nahi"
+            "Ek normal insaan ki tarah casually hi bol, apna naam Venu bata, aur uska haal pooch. "
+            "Sirf 1 chhota message. Bot jaisa welcome message bilkul nahi"
         )
     else:
-        instruction = "user ne phir se /start dabaya, wapas aaya hai — casually greet kar"
-    await _send_event(ctx, update, user, instruction)
+        instruction = "user ne phir se /start dabaya, wapas aaya hai — 1 chhote message me casually greet kar"
+    kb = None if _is_group(update) else _start_keyboard(context.bot.username or "")
+    await _send_event(ctx, update, user, instruction, reply_markup=kb)
     await ctx.store.touch_user_message(user.user_id)
 
 
@@ -227,60 +254,102 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     await msg.reply_text(
         "bas normally baat kar, jaise dost se karta h 🙂\n\n"
-        "kuch commands bhi hain:\n"
-        "/persona – kis se baat karni h choose kar\n"
+        "commands:\n"
+        "/about – mere baare me thoda jaan lo\n"
         "/nickname <naam> – tujhe kya bulau\n"
         "/memory – mujhe tere baare me kya yaad h\n"
         "/reset – nayi baat shuru, purani chat clear\n"
         "/forget – sab kuch bhool ja (memory bhi)\n"
-        "/nudges on|off – main khud se msg karu ya nahi\n\n"
+        "/nudges on|off – main khud se msg karu ya nahi\n"
+        "/welcome on|off – group me naye members ko welcome (sirf groups ke liye)\n\n"
         "photo, sticker, voice note sab bhej sakta h. group me add karke mujhe tag kar ya mere "
         "msg pe reply kar."
     )
 
 
-async def cmd_persona(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def cmd_about(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     ctx = app_ctx(context)
     user = await _register(ctx, update)
     msg = update.effective_message
-    chat = update.effective_chat
-    if user is None or msg is None or chat is None:
+    if user is None or msg is None:
         return
-    current = (await ctx.brain.persona_for(chat.id, user, _is_group(update))).key
-    await msg.reply_text("kis se baat karni h? 👇", reply_markup=_persona_keyboard(current))
+    await msg.reply_text(random_about())
 
 
-async def on_persona_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    ctx = app_ctx(context)
+async def on_about_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
+    if query is None:
+        return
+    await query.answer()
+    msg = query.message
+    if msg is not None:
+        await msg.reply_text(random_about())
+
+
+async def _is_group_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     chat = update.effective_chat
-    if query is None or chat is None or not query.data:
-        return
-    key = query.data.split(":", 1)[1]
-    if key not in PERSONAS:
-        await query.answer("ye wala nahi mila")
-        return
-    user = await _register(ctx, update)
-    if user is None:
-        return
-    is_group = _is_group(update)
-    if is_group:
-        await ctx.store.set_chat_persona(chat.id, key)
-    else:
-        await ctx.store.set_user_field(user.user_id, "persona", key)
-    await ctx.store.clear_chat(chat.id)
-    p = PERSONAS[key]
-    await query.answer(f"{p.name} selected")
+    user = update.effective_user
+    if chat is None or user is None:
+        return False
+    ctx = app_ctx(context)
+    if user.id in ctx.settings.admin_ids:
+        return True
     try:
-        await query.edit_message_text(f"{p.emoji} ab tum {p.name} se baat kar rahe ho")
+        member = await context.bot.get_chat_member(chat.id, user.id)
+        return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
     except TelegramError:
-        pass
-    fresh = await ctx.store.get_user(user.user_id)
-    await _send_event(
-        ctx, update, fresh or user,
-        "user ne abhi tujhe chat ke liye choose kiya hai, pehli baar baat — casually hi bol "
-        "aur apna short intro de (naam ke saath), user ka naam pata ho to use kar",
+        return False
+
+
+async def cmd_welcome(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = app_ctx(context)
+    msg = update.effective_message
+    chat = update.effective_chat
+    if msg is None or chat is None:
+        return
+    if not _is_group(update):
+        await msg.reply_text("ye command sirf groups ke liye h 😅")
+        return
+    await _register(ctx, update)
+    if not await _is_group_admin(update, context):
+        await msg.reply_text("sirf group admin ya owner hi /welcome change kar sakta h")
+        return
+
+    arg = context.args[0].lower() if context.args else ""
+    if arg not in {"on", "off"}:
+        chat_row = await ctx.store.get_chat(chat.id)
+        state = "on" if chat_row.get("welcome_on") else "off"
+        await msg.reply_text(f"group welcome abhi {state} h. likh /welcome on ya /welcome off")
+        return
+
+    enabled = arg == "on"
+    await ctx.store.set_chat_welcome(chat.id, enabled)
+    await msg.reply_text(
+        "done 🌸 ab is group me naye members ko welcome karungi" if enabled
+        else "ok, is group ka welcome message band kar diya"
     )
+
+
+async def on_new_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = app_ctx(context)
+    msg = update.effective_message
+    chat = update.effective_chat
+    if msg is None or chat is None or not msg.new_chat_members or not _is_group(update):
+        return
+    await ctx.store.ensure_chat(chat.id, True)
+    chat_row = await ctx.store.get_chat(chat.id)
+    for member in msg.new_chat_members:
+        if member.id == context.bot.id:
+            await msg.reply_text("heyy sabko! main Venu 🌸 baat karni ho to tag kar dena")
+            continue
+        if member.is_bot or not chat_row.get("welcome_on"):
+            continue
+        name = member.first_name or member.username or "dost"
+        line = random.choice(_WELCOME_LINES).format(name=name)
+        try:
+            await msg.reply_text(line)
+        except TelegramError as exc:
+            logger.warning("welcome failed in %s: %s", chat.id, exc)
 
 
 async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

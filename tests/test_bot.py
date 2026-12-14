@@ -9,10 +9,18 @@ import pytest
 
 from chatbot.brain import Brain, _history_to_messages
 from chatbot.config import load_settings
-from chatbot.handlers import AppCtx, is_triggered, rate_ok, strip_mention
+from chatbot.handlers import (
+    AppCtx,
+    _start_keyboard,
+    cmd_welcome,
+    is_triggered,
+    on_new_member,
+    rate_ok,
+    strip_mention,
+)
 from chatbot.humanizer import parse_reply, strip_markdown, typing_delay
 from chatbot.nudger import in_quiet_hours
-from chatbot.personas import PERSONAS, get_persona
+from chatbot.personas import PERSONAS, get_persona, random_about
 from chatbot.prompts import build_system_prompt
 from chatbot.storage import Store, Turn
 
@@ -79,18 +87,19 @@ def test_typing_delay_bounds() -> None:
 
 # --------------------------------------------------------------- prompts
 def test_system_prompt_contents() -> None:
-    persona = get_persona("aarav")
+    persona = get_persona("venu")
     sp = build_system_prompt(persona, user_name="Rahul", nickname="", profile="- likes cricket",
                              summary="", tz_offset_minutes=330, gap_seconds=0, is_group=False)
-    assert "Aarav" in sp and "Rahul" in sp and "likes cricket" in sp
-    assert "ladka" in sp
+    assert "Venu" in sp and "Rahul" in sp and "likes cricket" in sp
+    assert "ladki" in sp
     assert "{" not in sp.split("REACTION")[0]  # no unformatted placeholders
 
 
-def test_all_personas_valid() -> None:
-    for p in PERSONAS.values():
-        assert p.gender in {"f", "m"} and p.greeting
-    assert get_persona("nope").key == "riya"
+def test_single_persona_venu_and_about() -> None:
+    assert list(PERSONAS.keys()) == ["venu"]
+    p = get_persona("anything")
+    assert p.key == "venu" and p.name == "Venu" and p.gender == "f" and p.greeting
+    assert "Venu" in random_about()
 
 
 def test_history_merges_and_starts_with_user() -> None:
@@ -240,3 +249,85 @@ async def test_health_handler() -> None:
     assert raw.startswith(b"HTTP/1.1 200 OK\r\n")
     assert b'{"status":"ok"}' in raw
     assert w.closed is True
+
+
+def test_start_keyboard_has_group_and_about() -> None:
+    kb = _start_keyboard("BybyBossBot")
+    buttons = [b for row in kb.inline_keyboard for b in row]
+    assert any(b.url == "https://t.me/BybyBossBot?startgroup=true" for b in buttons)
+    assert any(b.callback_data == "about" for b in buttons)
+
+
+async def test_welcome_command_and_new_member(monkeypatch: pytest.MonkeyPatch,
+                                          tmp_path: Path) -> None:
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    s = load_settings()
+    store = Store(s.db_path)
+    await store.open()
+    ctx = AppCtx(settings=s, store=store, brain=None, convo=None)  # type: ignore[arg-type]
+
+    sent: list[str] = []
+
+    async def reply_text(text: str, **kw: Any) -> None:
+        sent.append(text)
+
+    class FakeBot:
+        id = 999
+        username = "BybyBossBot"
+
+        async def get_chat_member(self, chat_id: int, user_id: int) -> Any:
+            status = "administrator" if user_id == 10 else "member"
+            return SimpleNamespace(status=status)
+
+    def make_ctx(args: list[str]) -> Any:
+        return SimpleNamespace(
+            args=args,
+            bot=FakeBot(),
+            application=SimpleNamespace(bot_data={"ctx": ctx}),
+        )
+
+    # 1. DM -> rejected ("only for groups")
+    dm_update = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=5, type="private"),
+        effective_user=SimpleNamespace(id=10, first_name="A", username="a", is_bot=False),
+        effective_message=SimpleNamespace(reply_text=reply_text),
+    )
+    await cmd_welcome(dm_update, make_ctx(["on"]))  # type: ignore[arg-type]
+    assert "sirf groups" in sent[-1]
+
+    # 2. Group non-admin -> rejected
+    grp_member_update = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+        effective_user=SimpleNamespace(id=20, first_name="B", username="b", is_bot=False),
+        effective_message=SimpleNamespace(reply_text=reply_text),
+    )
+    await cmd_welcome(grp_member_update, make_ctx(["on"]))  # type: ignore[arg-type]
+    assert "admin" in sent[-1]
+
+    # 3. Group admin -> enables welcome for chat_id -1001
+    grp_admin_update = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+        effective_user=SimpleNamespace(id=10, first_name="Admin", username="adm", is_bot=False),
+        effective_message=SimpleNamespace(reply_text=reply_text),
+    )
+    await cmd_welcome(grp_admin_update, make_ctx(["on"]))  # type: ignore[arg-type]
+    assert (await store.get_chat(-1001))["welcome_on"] == 1
+
+    # 4. New human member joins -> random welcome sent
+    join_update = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+        effective_message=SimpleNamespace(
+            new_chat_members=[SimpleNamespace(id=77, first_name="Karan", username="karan", is_bot=False)],
+            reply_text=reply_text,
+        ),
+    )
+    await on_new_member(join_update, make_ctx([]))  # type: ignore[arg-type]
+    assert "Karan" in sent[-1]
+
+    # 5. Disable welcome -> no welcome on next join
+    await cmd_welcome(grp_admin_update, make_ctx(["off"]))  # type: ignore[arg-type]
+    count_before = len(sent)
+    await on_new_member(join_update, make_ctx([]))  # type: ignore[arg-type]
+    assert len(sent) == count_before
+
+    await store.close()

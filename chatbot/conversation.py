@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from telegram import Bot, Message, ReactionTypeEmoji
+from telegram import Bot, InlineKeyboardMarkup, Message, ReactionTypeEmoji
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest, Forbidden, TelegramError
 
@@ -139,6 +139,7 @@ class Conversation:
         *,
         reply_to: Message | None = None,
         react_to: Message | None = None,
+        reply_markup: InlineKeyboardMarkup | None = None,
     ) -> None:
         if parsed.reaction and react_to is not None:
             try:
@@ -160,6 +161,8 @@ class Conversation:
             if idx == 0 and reply_to is not None:
                 kwargs["reply_to_message_id"] = reply_to.message_id
                 kwargs["allow_sending_without_reply"] = True
+            if idx == len(parsed.bubbles) - 1 and reply_markup is not None:
+                kwargs["reply_markup"] = reply_markup
             try:
                 if bubble.is_code:
                     await bot.send_message(

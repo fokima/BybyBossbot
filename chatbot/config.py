@@ -100,7 +100,7 @@ def load_settings() -> Settings:
         stt_api_key=os.getenv("STT_API_KEY", "").strip(),
         stt_base_url=os.getenv("STT_BASE_URL", "https://api.groq.com/openai/v1/").strip(),
         stt_model=os.getenv("STT_MODEL", "whisper-large-v3").strip(),
-        default_persona=os.getenv("DEFAULT_PERSONA", "riya").strip().lower(),
+        default_persona=os.getenv("DEFAULT_PERSONA", "venu").strip().lower(),
         history_turns=_int("HISTORY_TURNS", 30),
         summarize_after=_int("SUMMARIZE_AFTER", 40),
         debounce_seconds=_float("DEBOUNCE_SECONDS", 2.2),

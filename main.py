@@ -36,9 +36,10 @@ logger = logging.getLogger("chatbot")
 
 COMMANDS = [
     BotCommand("start", "baat shuru karo"),
-    BotCommand("persona", "kis se baat karni hai choose karo"),
+    BotCommand("about", "Venu ke baare me jaano"),
     BotCommand("nickname", "tumhe kya bulaye"),
-    BotCommand("memory", "bot ko tumhare baare me kya yaad hai"),
+    BotCommand("memory", "Venu ko tumhare baare me kya yaad hai"),
+    BotCommand("welcome", "group me new members welcome on/off"),
     BotCommand("reset", "chat fresh start"),
     BotCommand("forget", "sab kuch bhool jao"),
     BotCommand("nudges", "khud se msg on/off"),
@@ -131,7 +132,8 @@ def build_app() -> Application:
 
     app.add_handler(CommandHandler("start", h.cmd_start))
     app.add_handler(CommandHandler("help", h.cmd_help))
-    app.add_handler(CommandHandler("persona", h.cmd_persona))
+    app.add_handler(CommandHandler("about", h.cmd_about))
+    app.add_handler(CommandHandler("welcome", h.cmd_welcome))
     app.add_handler(CommandHandler("reset", h.cmd_reset))
     app.add_handler(CommandHandler("forget", h.cmd_forget))
     app.add_handler(CommandHandler("memory", h.cmd_memory))
@@ -141,7 +143,8 @@ def build_app() -> Application:
     app.add_handler(CommandHandler("broadcast", h.cmd_broadcast))
     app.add_handler(CommandHandler("ban", h.cmd_ban))
     app.add_handler(CommandHandler("unban", h.cmd_unban))
-    app.add_handler(CallbackQueryHandler(h.on_persona_button, pattern=r"^persona:"))
+    app.add_handler(CallbackQueryHandler(h.on_about_button, pattern=r"^about$"))
+    app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, h.on_new_member))
     app.add_handler(MessageHandler(
         (~filters.COMMAND) & (~filters.StatusUpdate.ALL) & (~filters.UpdateType.EDITED),
         h.on_message,

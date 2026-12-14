@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS chats (
     summary     TEXT    DEFAULT '',
     persona     TEXT    DEFAULT '',
     is_group    INTEGER DEFAULT 0,
-    since_summary INTEGER DEFAULT 0
+    since_summary INTEGER DEFAULT 0,
+    welcome_on  INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -79,6 +80,11 @@ class Store:
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA journal_mode=WAL")
         await self._db.executescript(SCHEMA)
+        # Safe migration for existing DBs created before welcome_on existed.
+        try:
+            await self._db.execute("ALTER TABLE chats ADD COLUMN welcome_on INTEGER DEFAULT 0")
+        except Exception:
+            pass
         await self._db.commit()
 
     async def close(self) -> None:
@@ -183,7 +189,7 @@ class Store:
         async with self.db.execute("SELECT * FROM chats WHERE chat_id=?", (chat_id,)) as cur:
             row = await cur.fetchone()
         return dict(row) if row else {"chat_id": chat_id, "summary": "", "persona": "",
-                                      "is_group": 0, "since_summary": 0}
+                                      "is_group": 0, "since_summary": 0, "welcome_on": 0}
 
     async def set_chat_summary(self, chat_id: int, summary: str) -> None:
         await self.db.execute(
@@ -193,6 +199,12 @@ class Store:
 
     async def set_chat_persona(self, chat_id: int, persona: str) -> None:
         await self.db.execute("UPDATE chats SET persona=? WHERE chat_id=?", (persona, chat_id))
+        await self.db.commit()
+
+    async def set_chat_welcome(self, chat_id: int, enabled: bool) -> None:
+        await self.db.execute(
+            "UPDATE chats SET welcome_on=? WHERE chat_id=?", (int(enabled), chat_id)
+        )
         await self.db.commit()
 
     # ------------------------------------------------------------- messages
