@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS chats (
     persona     TEXT    DEFAULT '',
     is_group    INTEGER DEFAULT 0,
     since_summary INTEGER DEFAULT 0,
-    welcome_on  INTEGER DEFAULT 0
+    welcome_on  INTEGER DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS messages (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -136,7 +136,7 @@ class Store:
         await self._db.execute("PRAGMA journal_mode=WAL")
         await self._db.executescript(SCHEMA)
         try:
-            await self._db.execute("ALTER TABLE chats ADD COLUMN welcome_on INTEGER DEFAULT 0")
+            await self._db.execute("ALTER TABLE chats ADD COLUMN welcome_on INTEGER DEFAULT 1")
         except Exception:
             pass
         await self._db.commit()
@@ -332,7 +332,7 @@ class Store:
                         "persona": "",
                         "is_group": int(is_group),
                         "since_summary": 0,
-                        "welcome_on": 0,
+                        "welcome_on": 1,
                     }
                 },
                 upsert=True,
@@ -348,7 +348,7 @@ class Store:
     async def get_chat(self, chat_id: int) -> dict[str, object]:
         default: dict[str, object] = {
             "chat_id": chat_id, "summary": "", "persona": "",
-            "is_group": 0, "since_summary": 0, "welcome_on": 0,
+            "is_group": 0, "since_summary": 0, "welcome_on": 1,
         }
         if self.is_mongo:
             doc = await asyncio.to_thread(self._mdb.chats.find_one, {"chat_id": chat_id})

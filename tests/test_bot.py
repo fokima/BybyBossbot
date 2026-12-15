@@ -304,16 +304,7 @@ async def test_welcome_command_and_new_member(monkeypatch: pytest.MonkeyPatch,
     await cmd_welcome(grp_member_update, make_ctx(["on"]))  # type: ignore[arg-type]
     assert "admin" in sent[-1]
 
-    # 3. Group admin -> enables welcome for chat_id -1001
-    grp_admin_update = SimpleNamespace(
-        effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
-        effective_user=SimpleNamespace(id=10, first_name="Admin", username="adm", is_bot=False),
-        effective_message=SimpleNamespace(reply_text=reply_text),
-    )
-    await cmd_welcome(grp_admin_update, make_ctx(["on"]))  # type: ignore[arg-type]
-    assert (await store.get_chat(-1001))["welcome_on"] == 1
-
-    # 4. New human member joins -> random welcome sent
+    # 3. New human member joins a fresh group -> welcomed automatically by default
     join_update = SimpleNamespace(
         effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
         effective_message=SimpleNamespace(
@@ -324,10 +315,22 @@ async def test_welcome_command_and_new_member(monkeypatch: pytest.MonkeyPatch,
     await on_new_member(join_update, make_ctx([]))  # type: ignore[arg-type]
     assert "Karan" in sent[-1]
 
-    # 5. Disable welcome -> no welcome on next join
+    # 4. Group admin -> disables welcome for chat_id -1001 -> no welcome on next join
+    grp_admin_update = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+        effective_user=SimpleNamespace(id=10, first_name="Admin", username="adm", is_bot=False),
+        effective_message=SimpleNamespace(reply_text=reply_text),
+    )
     await cmd_welcome(grp_admin_update, make_ctx(["off"]))  # type: ignore[arg-type]
+    assert (await store.get_chat(-1001))["welcome_on"] == 0
     count_before = len(sent)
     await on_new_member(join_update, make_ctx([]))  # type: ignore[arg-type]
     assert len(sent) == count_before
+
+    # 5. Group admin -> re-enables welcome
+    await cmd_welcome(grp_admin_update, make_ctx(["on"]))  # type: ignore[arg-type]
+    assert (await store.get_chat(-1001))["welcome_on"] == 1
+    await on_new_member(join_update, make_ctx([]))  # type: ignore[arg-type]
+    assert "Karan" in sent[-1]
 
     await store.close()
