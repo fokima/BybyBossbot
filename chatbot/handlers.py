@@ -34,6 +34,7 @@ class AppCtx:
     convo: Conversation
     hits: dict[int, deque[float]] = field(default_factory=dict)
     warned: dict[int, float] = field(default_factory=dict)
+    group_engaged: dict[tuple[int, int], float] = field(default_factory=dict)
 
 
 def app_ctx(context: ContextTypes.DEFAULT_TYPE) -> AppCtx:
@@ -75,6 +76,17 @@ def is_triggered(msg: Message, bot_username: str, bot_id: int, persona_name: str
     if reply and reply.from_user and reply.from_user.id == bot_id:
         return True
     return bool(re.search(rf"\b{re.escape(persona_name.lower())}\b", text))
+
+
+def is_engaged_in_group(
+    ctx: AppCtx, chat_id: int, user_id: int, msg: Message, bot_id: int
+) -> bool:
+    """True if this user was just talking with the bot and isn't replying to someone else."""
+    reply = msg.reply_to_message
+    if reply and reply.from_user and reply.from_user.id != bot_id:
+        return False
+    last = ctx.group_engaged.get((chat_id, user_id), 0.0)
+    return (time.time() - last) <= ctx.settings.group_convo_window
 
 
 def strip_mention(text: str, bot_username: str) -> str:
@@ -126,8 +138,12 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     bot = context.bot
     persona = await ctx.brain.persona_for(chat.id, user, is_group)
     triggered = not is_group or is_triggered(msg, bot.username or "", bot.id, persona.name)
+    if is_group and not triggered:
+        triggered = is_engaged_in_group(ctx, chat.id, user.user_id, msg, bot.id)
     if is_group and not triggered and ctx.settings.group_reply_chance > 0:
         triggered = random.random() < ctx.settings.group_reply_chance
+    if is_group and triggered:
+        ctx.group_engaged[(chat.id, user.user_id)] = time.time()
 
     if triggered and not rate_ok(ctx, user.user_id):
         if time.time() - ctx.warned.get(user.user_id, 0) > 60:
@@ -348,6 +364,7 @@ async def on_new_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         line = random.choice(_WELCOME_LINES).format(name=name)
         try:
             await msg.reply_text(line)
+            ctx.group_engaged[(chat.id, member.id)] = time.time()
         except TelegramError as exc:
             logger.warning("welcome failed in %s: %s", chat.id, exc)
 

@@ -70,6 +70,7 @@ class Settings:
     reaction_chance: float
     rate_limit_per_minute: int
     group_reply_chance: float
+    group_convo_window: float
     nudges_enabled: bool
     nudge_after_hours: float
     nudge_check_minutes: int
@@ -105,12 +106,13 @@ def load_settings() -> Settings:
         default_persona=os.getenv("DEFAULT_PERSONA", "venu").strip().lower(),
         history_turns=_int("HISTORY_TURNS", 30),
         summarize_after=_int("SUMMARIZE_AFTER", 40),
-        debounce_seconds=_float("DEBOUNCE_SECONDS", 2.2),
-        typing_cps=_float("TYPING_CHARS_PER_SEC", 18.0),
-        max_typing_delay=_float("MAX_TYPING_DELAY", 6.0),
+        debounce_seconds=_float("DEBOUNCE_SECONDS", 0.25),
+        typing_cps=_float("TYPING_CHARS_PER_SEC", 80.0),
+        max_typing_delay=_float("MAX_TYPING_DELAY", 0.4),
         reaction_chance=_float("REACTION_CHANCE", 0.25),
         rate_limit_per_minute=_int("RATE_LIMIT_PER_MINUTE", 20),
         group_reply_chance=_float("GROUP_RANDOM_REPLY_CHANCE", 0.0),
+        group_convo_window=_float("GROUP_CONVO_WINDOW_SECONDS", 120.0),
         nudges_enabled=_bool("NUDGES_ENABLED", True),
         nudge_after_hours=_float("NUDGE_AFTER_HOURS", 20.0),
         nudge_check_minutes=_int("NUDGE_CHECK_MINUTES", 30),

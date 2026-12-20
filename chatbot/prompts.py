@@ -132,8 +132,10 @@ def build_system_prompt(
     ]
     if is_group:
         parts.append(
-            "- Ye ek GROUP chat hai. Messages ke aage sender ka naam likha hai. Jisne tujhe "
-            "mention/reply kiya hai usko jawab de. Group me aur bhi chhota likh."
+            "- Ye ek GROUP chat hai. Messages ke aage sender ka naam likha hai. Group me short likh. "
+            "Sirf tab reply kar jab SABSE AAKHRI message clearly tujhse (Venu se) baat kar raha ho "
+            "(jaise teri pichli baat ka jawab, ya 'tu/tum/tera' se tujhe poocha gaya ho). "
+            "Agar aakhri message sabke liye ek general sawaal ho ya kisi aur ke liye ho, to sirf [skip] likh."
         )
     else:
         who = nickname or user_name or "unknown"

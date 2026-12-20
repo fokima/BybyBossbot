@@ -13,6 +13,7 @@ from chatbot.handlers import (
     AppCtx,
     _start_keyboard,
     cmd_welcome,
+    is_engaged_in_group,
     is_triggered,
     on_new_member,
     rate_ok,
@@ -81,8 +82,8 @@ def test_strip_markdown_keeps_math() -> None:
 
 
 def test_typing_delay_bounds() -> None:
-    assert 0.7 <= typing_delay("hi", 18, 6) <= 6
-    assert typing_delay("x" * 1000, 18, 6) <= 6
+    assert 0.15 <= typing_delay("hi", 80, 0.4) <= 0.4
+    assert typing_delay("x" * 1000, 80, 0.4) <= 0.4
 
 
 # --------------------------------------------------------------- prompts
@@ -131,6 +132,24 @@ def test_group_trigger_rules() -> None:
     assert not is_triggered(_msg("periyar"), "RiyaBot", 1, "Riya")
     assert not is_triggered(_msg("random"), "RiyaBot", 1, "Riya")
     assert strip_mention("@RiyaBot hi", "RiyaBot") == "hi"
+
+
+def test_group_engaged_window(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("GROUP_CONVO_WINDOW_SECONDS", "120")
+    s = load_settings()
+    ctx = AppCtx(settings=s, store=None, brain=None, convo=None)  # type: ignore[arg-type]
+    ctx.group_engaged[(-1001, 42)] = __import__("time").time()
+
+    # Follow-up message without reply/tag -> engaged
+    assert is_engaged_in_group(ctx, -1001, 42, _msg("chai pi li?"), bot_id=1)
+    # Replying to another user -> NOT engaged
+    assert not is_engaged_in_group(ctx, -1001, 42, _msg("haan bhai", reply_from=99), bot_id=1)
+    # Different user in same group -> NOT engaged
+    assert not is_engaged_in_group(ctx, -1001, 77, _msg("hi"), bot_id=1)
+    # [skip] parses to empty reply
+    sp = parse_reply("[skip]", "Venu")
+    assert sp.reaction is None and sp.bubbles == []
 
 
 def test_rate_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

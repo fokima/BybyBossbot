@@ -102,7 +102,10 @@ def _text_to_bubbles(text: str, name: str) -> list[str]:
 
 
 def parse_reply(raw: str, persona_name: str) -> ParsedReply:
-    reaction, text = extract_reaction(raw.strip())
+    cleaned = raw.strip()
+    if re.fullmatch(r"\[skip\]\.?", cleaned, re.IGNORECASE):
+        return ParsedReply()
+    reaction, text = extract_reaction(cleaned)
     result = ParsedReply(reaction=reaction)
     pos = 0
     for m in _CODE_RE.finditer(text):
@@ -119,14 +122,14 @@ def parse_reply(raw: str, persona_name: str) -> ParsedReply:
 
 
 def read_delay(incoming_len: int) -> float:
-    """Time a human takes to notice + read before starting to type."""
-    return min(0.6 + incoming_len / 60.0, 3.0) * random.uniform(0.6, 1.2)
+    """Minimal read pause (typing indicator runs during LLM call anyway)."""
+    return 0.0
 
 
 def typing_delay(text: str, cps: float, max_delay: float) -> float:
     base = len(text) / max(cps, 1.0)
-    return max(0.7, min(base * random.uniform(0.75, 1.25), max_delay))
+    return max(0.15, min(base * random.uniform(0.8, 1.15), max_delay))
 
 
 def between_bubbles_delay() -> float:
-    return random.uniform(0.4, 1.1)
+    return random.uniform(0.15, 0.35)
