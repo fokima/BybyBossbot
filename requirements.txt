@@ -4,4 +4,3 @@ aiosqlite>=0.20
 pymongo>=4.8
 dnspython>=2.6
 python-dotenv>=1.0
-edge-tts>=6.1.12

@@ -235,6 +235,33 @@ def test_clean_tts_text_preserves_devanagari_matras() -> None:
     assert clean_tts_text(sample) == "फिर क्या हुआ यार, मैं coffee पी रही हूँ"
 
 
+async def test_elevenlabs_rotates_keys_on_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    import chatbot.tools as tools_mod
+
+    tools_mod._eleven_idx = 0
+    seen_keys: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        k = request.headers.get("xi-api-key", "")
+        seen_keys.append(k)
+        if k == "ek1":
+            return httpx.Response(429, text="quota exceeded")
+        return httpx.Response(200, content=b"ID3fakemp3")
+
+    orig_client = httpx.AsyncClient
+
+    def fake_client(*a: Any, **kw: Any) -> httpx.AsyncClient:
+        return orig_client(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(tools_mod.httpx, "AsyncClient", fake_client)
+    audio = await tools_mod._elevenlabs_tts(
+        "heyy", keys=("ek1", "ek2"), voice_id="v1", model_id="eleven_flash_v2_5"
+    )
+    assert audio == b"ID3fakemp3"
+    assert seen_keys == ["ek1", "ek2"]
+
+
 async def test_store_reminders_crud(tmp_path: Path) -> None:
     import time
 

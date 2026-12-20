@@ -558,7 +558,12 @@ async def cmd_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
         spoken = " ".join(b.text for b in parsed.bubbles if not b.is_code) or "heyy"
         tts_input = await prepare_voice_text(spoken, ctx.brain.llm)
-        audio = await text_to_voice(tts_input, ctx.settings.tts_voice)
+        audio = await text_to_voice(
+            tts_input,
+            eleven_keys=ctx.settings.elevenlabs_api_keys,
+            eleven_voice_id=ctx.settings.elevenlabs_voice_id,
+            eleven_model=ctx.settings.elevenlabs_model,
+        )
         if audio:
             await msg.reply_voice(audio)
         else:

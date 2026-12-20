@@ -163,7 +163,12 @@ class Conversation:
         if want_voice and self.s.tts_enabled and parsed.bubbles and not any(b.is_code for b in parsed.bubbles):
             spoken = " ".join(b.text for b in parsed.bubbles)
             tts_input = await prepare_voice_text(spoken, self.brain.llm)
-            audio = await text_to_voice(tts_input, self.s.tts_voice)
+            audio = await text_to_voice(
+                tts_input,
+                eleven_keys=self.s.elevenlabs_api_keys,
+                eleven_voice_id=self.s.elevenlabs_voice_id,
+                eleven_model=self.s.elevenlabs_model,
+            )
             if audio:
                 kwargs: dict[str, Any] = {}
                 if reply_to is not None:

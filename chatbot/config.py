@@ -60,9 +60,11 @@ class Settings:
     stt_api_key: str
     stt_base_url: str
     stt_model: str
-    # text-to-speech (edge-tts)
+    # text-to-speech (ElevenLabs only)
     tts_enabled: bool
-    tts_voice: str
+    elevenlabs_api_keys: tuple[str, ...]
+    elevenlabs_voice_id: str
+    elevenlabs_model: str
     # behaviour
     default_persona: str
     history_turns: int
@@ -87,14 +89,18 @@ class Settings:
     admin_ids: set[int] = field(default_factory=set)
 
 
-def _llm_keys() -> str:
+def _split_keys(*env_names: str) -> tuple[str, ...]:
     seen: list[str] = []
-    for var in ("LLM_API_KEY", "LLM_API_KEYS", "GEMINI_API_KEY"):
+    for var in env_names:
         for part in os.getenv(var, "").replace(";", ",").split(","):
             k = part.strip()
             if k and k not in seen:
                 seen.append(k)
-    return ",".join(seen)
+    return tuple(seen)
+
+
+def _llm_keys() -> str:
+    return ",".join(_split_keys("LLM_API_KEY", "LLM_API_KEYS", "GEMINI_API_KEY"))
 
 
 def load_settings() -> Settings:
@@ -117,7 +123,9 @@ def load_settings() -> Settings:
         stt_base_url=os.getenv("STT_BASE_URL", "https://api.groq.com/openai/v1/").strip(),
         stt_model=os.getenv("STT_MODEL", "whisper-large-v3").strip(),
         tts_enabled=_bool("TTS_ENABLED", True),
-        tts_voice=os.getenv("TTS_VOICE", "hi-IN-SwaraNeural").strip() or "hi-IN-SwaraNeural",
+        elevenlabs_api_keys=_split_keys("ELEVENLABS_API_KEY", "ELEVENLABS_API_KEYS"),
+        elevenlabs_voice_id=os.getenv("ELEVENLABS_VOICE_ID", "cgSgspJ2msm6clMCkdW9").strip() or "cgSgspJ2msm6clMCkdW9",
+        elevenlabs_model=os.getenv("ELEVENLABS_MODEL", "eleven_flash_v2_5").strip() or "eleven_flash_v2_5",
         default_persona=os.getenv("DEFAULT_PERSONA", "venu").strip().lower(),
         history_turns=_int("HISTORY_TURNS", 30),
         summarize_after=_int("SUMMARIZE_AFTER", 40),

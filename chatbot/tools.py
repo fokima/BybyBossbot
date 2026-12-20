@@ -53,26 +53,67 @@ async def prepare_voice_text(text: str, llm: Any = None) -> str:
         return cleaned
 
 
-async def text_to_voice(text: str, voice: str = "hi-IN-SwaraNeural") -> bytes | None:
-    """Synthesize Hindi/Hinglish text into MP3 audio bytes using edge-tts."""
+_eleven_idx = 0
+
+
+async def _elevenlabs_tts(
+    text: str,
+    *,
+    keys: tuple[str, ...],
+    voice_id: str,
+    model_id: str,
+) -> bytes | None:
+    global _eleven_idx
+    if not keys:
+        return None
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+    payload = {
+        "text": text[:500],
+        "model_id": model_id,
+        "voice_settings": {
+            "stability": 0.35,
+            "similarity_boost": 0.80,
+            "style": 0.50,
+            "use_speaker_boost": True,
+        },
+    }
+    async with httpx.AsyncClient(timeout=15.0) as http:
+        for _ in range(len(keys)):
+            idx = _eleven_idx % len(keys)
+            key = keys[idx]
+            try:
+                resp = await http.post(
+                    url,
+                    json=payload,
+                    headers={"xi-api-key": key, "Accept": "audio/mpeg"},
+                )
+                if resp.status_code == 200 and resp.content:
+                    return resp.content
+                logger.warning("ElevenLabs key #%d failed (%s): %s", idx + 1, resp.status_code, resp.text[:200])
+                if resp.status_code in (401, 402, 429):
+                    _eleven_idx = (idx + 1) % len(keys)
+                    continue
+                return None
+            except httpx.HTTPError as exc:
+                logger.warning("ElevenLabs key #%d network error: %s", idx + 1, exc)
+                _eleven_idx = (idx + 1) % len(keys)
+    return None
+
+
+async def text_to_voice(
+    text: str,
+    *,
+    eleven_keys: tuple[str, ...] = (),
+    eleven_voice_id: str = "cgSgspJ2msm6clMCkdW9",
+    eleven_model: str = "eleven_flash_v2_5",
+) -> bytes | None:
+    """Synthesize Hindi/Hinglish text into MP3 audio bytes using ElevenLabs only."""
     clean = clean_tts_text(text)
-    if not clean:
+    if not clean or not eleven_keys:
         return None
-    try:
-        import edge_tts
-    except ImportError:  # pragma: no cover
-        logger.warning("edge-tts not installed; cannot synthesize voice")
-        return None
-    try:
-        comm = edge_tts.Communicate(clean[:500], voice)
-        buf = bytearray()
-        async for chunk in comm.stream():
-            if chunk.get("type") == "audio":
-                buf.extend(chunk["data"])
-        return bytes(buf) if buf else None
-    except Exception as exc:
-        logger.warning("TTS failed: %s", exc)
-        return None
+    return await _elevenlabs_tts(
+        clean, keys=eleven_keys, voice_id=eleven_voice_id, model_id=eleven_model
+    )
 
 
 async def fetch_weather(city: str = "Mumbai") -> str | None:
