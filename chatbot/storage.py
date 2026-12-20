@@ -51,6 +51,17 @@ CREATE TABLE IF NOT EXISTS messages (
     ts       REAL    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, id);
+CREATE TABLE IF NOT EXISTS reminders (
+    id         TEXT    PRIMARY KEY,
+    chat_id    INTEGER NOT NULL,
+    user_id    INTEGER NOT NULL,
+    user_name  TEXT    DEFAULT '',
+    text       TEXT    NOT NULL,
+    due_at     REAL    NOT NULL,
+    done       INTEGER DEFAULT 0,
+    created_at REAL    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(done, due_at);
 """
 
 _ALLOWED_USER_FIELDS = {
@@ -82,6 +93,18 @@ class Turn:
     content: str
     name: str = ""
     ts: float = 0.0
+
+
+@dataclass
+class ReminderRow:
+    id: str
+    chat_id: int
+    user_id: int
+    user_name: str
+    text: str
+    due_at: float
+    done: bool
+    created_at: float
 
 
 def _doc_to_user(doc: dict[str, Any]) -> UserRow:
@@ -149,6 +172,7 @@ class Store:
         db.users.create_index("user_id", unique=True)
         db.chats.create_index("chat_id", unique=True)
         db.messages.create_index([("chat_id", 1), ("_id", 1)])
+        db.reminders.create_index([("done", 1), ("due_at", 1)])
         return client
 
     async def close(self) -> None:
@@ -491,3 +515,125 @@ class Store:
             (chat_id, chat_id, keep),
         )
         await self.db.commit()
+
+    # ------------------------------------------------------------ reminders
+    async def add_reminder(
+        self, chat_id: int, user_id: int, user_name: str, text: str, due_at: float
+    ) -> str:
+        import uuid
+
+        rid = uuid.uuid4().hex[:10]
+        now = time.time()
+        if self.is_mongo:
+            await asyncio.to_thread(
+                self._mdb.reminders.insert_one,
+                {
+                    "id": rid,
+                    "chat_id": chat_id,
+                    "user_id": user_id,
+                    "user_name": user_name,
+                    "text": text,
+                    "due_at": due_at,
+                    "done": False,
+                    "created_at": now,
+                },
+            )
+            return rid
+
+        await self.db.execute(
+            """INSERT INTO reminders(id, chat_id, user_id, user_name, text, due_at, done, created_at)
+               VALUES(?,?,?,?,?,?,0,?)""",
+            (rid, chat_id, user_id, user_name, text, due_at, now),
+        )
+        await self.db.commit()
+        return rid
+
+    async def due_reminders(self, now: float) -> list[ReminderRow]:
+        if self.is_mongo:
+            def _op() -> list[ReminderRow]:
+                cur = self._mdb.reminders.find(
+                    {"done": {"$in": [False, 0]}, "due_at": {"$lte": now}}
+                )
+                return [
+                    ReminderRow(
+                        id=str(d["id"]),
+                        chat_id=int(d["chat_id"]),
+                        user_id=int(d["user_id"]),
+                        user_name=str(d.get("user_name", "")),
+                        text=str(d["text"]),
+                        due_at=float(d["due_at"]),
+                        done=bool(d.get("done", False)),
+                        created_at=float(d.get("created_at", 0.0)),
+                    )
+                    for d in cur
+                ]
+
+            return await asyncio.to_thread(_op)
+
+        async with self.db.execute(
+            "SELECT * FROM reminders WHERE done=0 AND due_at<=?", (now,)
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            ReminderRow(
+                id=r["id"],
+                chat_id=r["chat_id"],
+                user_id=r["user_id"],
+                user_name=r["user_name"],
+                text=r["text"],
+                due_at=r["due_at"],
+                done=bool(r["done"]),
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
+    async def mark_reminder_done(self, reminder_id: str) -> None:
+        if self.is_mongo:
+            await asyncio.to_thread(
+                self._mdb.reminders.update_one, {"id": reminder_id}, {"$set": {"done": True}}
+            )
+            return
+
+        await self.db.execute("UPDATE reminders SET done=1 WHERE id=?", (reminder_id,))
+        await self.db.commit()
+
+    async def list_user_reminders(self, user_id: int) -> list[ReminderRow]:
+        if self.is_mongo:
+            def _op() -> list[ReminderRow]:
+                cur = self._mdb.reminders.find(
+                    {"user_id": user_id, "done": {"$in": [False, 0]}}
+                ).sort("due_at", 1)
+                return [
+                    ReminderRow(
+                        id=str(d["id"]),
+                        chat_id=int(d["chat_id"]),
+                        user_id=int(d["user_id"]),
+                        user_name=str(d.get("user_name", "")),
+                        text=str(d["text"]),
+                        due_at=float(d["due_at"]),
+                        done=False,
+                        created_at=float(d.get("created_at", 0.0)),
+                    )
+                    for d in cur
+                ]
+
+            return await asyncio.to_thread(_op)
+
+        async with self.db.execute(
+            "SELECT * FROM reminders WHERE user_id=? AND done=0 ORDER BY due_at ASC", (user_id,)
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            ReminderRow(
+                id=r["id"],
+                chat_id=r["chat_id"],
+                user_id=r["user_id"],
+                user_name=r["user_name"],
+                text=r["text"],
+                due_at=r["due_at"],
+                done=bool(r["done"]),
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]

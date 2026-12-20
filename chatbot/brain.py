@@ -87,9 +87,12 @@ class Brain:
         stored_text: str,
         sender_name: str = "",
         image_parts: list[dict[str, Any]] | None = None,
+        extra_context: str | None = None,
     ) -> ParsedReply:
         persona = await self.persona_for(chat_id, user, is_group)
         system = await self._system(chat_id, user, is_group, persona)
+        if extra_context:
+            system += f"\n\nLIVE CONTEXT (use naturally in Hinglish if helpful):\n{extra_context}"
 
         await self.store.add_message(chat_id, "user", stored_text, name=sender_name)
         turns = await self.store.recent(chat_id, self.s.history_turns)

@@ -1,0 +1,152 @@
+"""Lightweight external tools: Edge TTS voice, weather, live web search, song finder."""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+from urllib.parse import quote_plus
+
+import httpx
+
+logger = logging.getLogger("chatbot.tools")
+
+_WEATHER_RE = re.compile(
+    r"\b(weather|mausam|temperature|temp|barish|rain|garmi|sardi|thandi)\b", re.IGNORECASE
+)
+_LIVE_RE = re.compile(
+    r"\b(score|match|cricket|ipl|world\s*cup|news|khabar|price|rate|bitcoin|btc|gold|"
+    r"nifty|sensex|winner|won|result|live|latest|aaj\s+ka)\b",
+    re.IGNORECASE,
+)
+
+
+async def text_to_voice(text: str, voice: str = "hi-IN-SwaraNeural") -> bytes | None:
+    """Synthesize Hinglish/Hindi text into MP3 audio bytes using edge-tts."""
+    clean = re.sub(r"[^\w\s.,?!'\"-]", " ", text, flags=re.UNICODE).strip()
+    if not clean:
+        return None
+    try:
+        import edge_tts
+    except ImportError:  # pragma: no cover
+        logger.warning("edge-tts not installed; cannot synthesize voice")
+        return None
+    try:
+        comm = edge_tts.Communicate(clean[:500], voice)
+        buf = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio":
+                buf.extend(chunk["data"])
+        return bytes(buf) if buf else None
+    except Exception as exc:
+        logger.warning("TTS failed: %s", exc)
+        return None
+
+
+async def fetch_weather(city: str = "Mumbai") -> str | None:
+    """Fetch concise current weather from wttr.in."""
+    target = quote_plus(city.strip() or "Mumbai")
+    url = f"https://wttr.in/{target}?format=%l:+%C,+%t+(feels+%f),+humidity+%h,+wind+%w"
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as http:
+            resp = await http.get(url, headers={"User-Agent": "curl/8.0"})
+        if resp.status_code == 200:
+            txt = resp.text.strip()
+            if txt and "Unknown location" not in txt and "<html" not in txt.lower():
+                return txt[:250]
+    except httpx.HTTPError as exc:
+        logger.debug("weather fetch failed: %s", exc)
+    return None
+
+
+def _extract_city(text: str) -> str:
+    m = re.search(
+        r"\b(?:in|me|at|of|ka|ki)\s+([A-Za-z][A-Za-z\s]{1,22}?)(?:\s+(?:ka|ki|me|weather|mausam|temp|barish)|[?!.,]|$)",
+        text,
+        re.IGNORECASE,
+    )
+    if m:
+        candidate = m.group(1).strip()
+        if candidate.lower() not in {"aaj", "abhi", "kal", "kya", "kaisa", "kaisi", "idhar", "yaha"}:
+            return candidate
+    return "Mumbai"
+
+
+async def web_search(query: str) -> str | None:
+    """Fetch quick live snippets via DuckDuckGo Instant Answer + HTML fallback."""
+    q = quote_plus(query.strip()[:160])
+    try:
+        async with httpx.AsyncClient(timeout=5.5, follow_redirects=True) as http:
+            resp = await http.get(
+                f"https://api.duckduckgo.com/?q={q}&format=json&no_html=1&skip_disambig=1"
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                abstract = (data.get("AbstractText") or data.get("Answer") or "").strip()
+                if abstract:
+                    return abstract[:350]
+                topics = [
+                    t.get("Text", "") for t in (data.get("RelatedTopics") or [])[:3]
+                    if isinstance(t, dict) and t.get("Text")
+                ]
+                if topics:
+                    return " | ".join(topics)[:350]
+
+            html_resp = await http.get(
+                f"https://html.duckduckgo.com/html/?q={q}",
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            if html_resp.status_code == 200:
+                snippets = re.findall(
+                    r'class="result__snippet"[^>]*>(.*?)</a>', html_resp.text, re.DOTALL
+                )
+                clean = [re.sub(r"<[^>]+>", "", s).strip() for s in snippets[:2]]
+                clean = [c for c in clean if c]
+                if clean:
+                    return " | ".join(clean)[:380]
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.debug("web_search failed: %s", exc)
+    return None
+
+
+async def maybe_live_context(text: str) -> str | None:
+    """Return a short live info string when the user asks about weather, scores, or news."""
+    if _WEATHER_RE.search(text):
+        city = _extract_city(text)
+        w = await fetch_weather(city)
+        if w:
+            return f"Live weather ({city}): {w}"
+    if _LIVE_RE.search(text):
+        res = await web_search(text)
+        if res:
+            return f"Live web info: {res}"
+    return None
+
+
+async def search_song(query: str) -> dict[str, Any] | None:
+    """Find a song via iTunes Search API + return preview audio URL and YouTube search link."""
+    q = query.strip()
+    if not q:
+        return None
+    yt_url = f"https://www.youtube.com/results?search_query={quote_plus(q)}"
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as http:
+            resp = await http.get(
+                "https://itunes.apple.com/search",
+                params={"term": q, "media": "music", "limit": 1},
+            )
+        if resp.status_code == 200:
+            results = resp.json().get("results") or []
+            if results:
+                r = results[0]
+                return {
+                    "title": r.get("trackName") or q,
+                    "artist": r.get("artistName") or "Unknown",
+                    "album": r.get("collectionName") or "",
+                    "preview_url": r.get("previewUrl") or "",
+                    "track_url": r.get("trackViewUrl") or yt_url,
+                    "yt_url": yt_url,
+                }
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.debug("search_song failed: %s", exc)
+    return {"title": q, "artist": "", "album": "", "preview_url": "", "track_url": yt_url, "yt_url": yt_url}

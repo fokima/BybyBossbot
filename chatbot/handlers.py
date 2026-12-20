@@ -21,7 +21,9 @@ from .conversation import Conversation, Pending, typing
 from .llm import LLMError
 from .media import describe_non_text, photo_parts, transcribe_voice
 from .personas import get_persona, random_about
+from .reminders import parse_reminder_args
 from .storage import Store, UserRow
+from .tools import search_song, text_to_voice
 
 logger = logging.getLogger("chatbot.handlers")
 
@@ -203,10 +205,13 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await ctx.store.add_message(chat.id, "user", stored, name=sender)
         return
 
+    want_voice = bool(msg.voice or msg.video_note) or bool(
+        re.search(r"\b(voice\s*(note|me|mein)|bol\s*ke\s*suna|audio\s*bhej)\b", body, re.IGNORECASE)
+    )
     ctx.convo.enqueue(
         chat.id,
         Pending(text=stored, message=msg, user_id=user.user_id, sender_name=sender,
-                image_parts=images),  # type: ignore[arg-type]
+                image_parts=images, want_voice=want_voice),  # type: ignore[arg-type]
         is_group,
     )
 
@@ -272,12 +277,17 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "bas normally baat kar, jaise dost se karta h 🙂\n\n"
         "commands:\n"
         "/about – mere baare me thoda jaan lo\n"
+        "/voice <baat> – voice note me jawab suno\n"
+        "/remind <time> <kaam> – yaad dila dungi (e.g. /remind 30m chai)\n"
+        "/reminders – tumhare pending reminders\n"
+        "/song <gaana> – gaana dhundho + suno\n"
+        "/roast /truth /dare /ship /shayari /joke – group fun\n"
         "/nickname <naam> – tujhe kya bulau\n"
         "/memory – mujhe tere baare me kya yaad h\n"
         "/reset – nayi baat shuru, purani chat clear\n"
         "/forget – sab kuch bhool ja (memory bhi)\n"
         "/nudges on|off – main khud se msg karu ya nahi\n"
-        "/welcome on|off – group me naye members ko welcome (sirf groups ke liye)\n\n"
+        "/welcome on|off – group me naye members ko welcome\n\n"
         "photo, sticker, voice note sab bhej sakta h. group me add karke mujhe tag kar ya mere "
         "msg pe reply kar."
     )
@@ -487,6 +497,212 @@ async def cmd_nudges(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             "theek h, kabhi kabhi main bhi msg kar dunga 😊") if arg == "on"
         else p.g("ok, khud se disturb nahi karungi 🤐", "ok, khud se disturb nahi karunga 🤐")
     )
+
+
+# ------------------------------------------------ voice, reminders, song, fun
+_TRUTHS = (
+    "sach bata, aakhri baar kis pe crush aaya tha? 👀",
+    "apni gallery ki sabse embarrassing photo kaunsi h?",
+    "kabhi kisi ko ghost kiya h bina reason ke? sach bol 😂",
+    "ek secret jo abhi tak kisi dost ko bhi nahi bataya?",
+    "agar ek din ke liye invisible ho jaye to sabse pehle kya karega?",
+    "aakhri baar kab aur kyun jhooth bola tha?",
+)
+_DARES = (
+    "group me apni last search history ka screenshot bhej 👀",
+    "kisi bhi ek dost ko 'mujhe kuch batana h' msg karke 5 min reply mat de 😂",
+    "apne phone ki battery % bata aur ek voice note me gaana gaa ke bhej 🎤",
+    "agla 3 messages sirf shuddh Hindi me likhna h",
+    "apne kisi purane chat ka sabse funny sticker abhi bhej",
+)
+_ROASTS = (
+    "{name} ka dimaag airplane mode pe rehta h hamesha ✈️",
+    "{name} itna slow h ki iski typing dekh ke mera net bhi so gaya 🥱",
+    "{name} jab bolta h to lagta h charger laga ke charge karna padega battery 😂",
+    "{name} ki baatein sun ke Google bhi bol de 'did you mean bakwas?' 👀",
+)
+_SHAYARIS = (
+    "chai ke cup me chhupi hoti h subah ki kahani,\npar kuch log bina shakkar ke bhi meethe lagte h ☕✨",
+    "raat bhar jagne ki aadat si ho gayi h,\nlagta h neend bhi kisi aur se baat karne lagi h 🌙",
+    "waqt sab badal deta h kehte hain log,\npar kuch yaadein aaj bhi wahi chai pe atki hain ✨",
+    "hasi ke peeche bhi ek kahani hoti h,\nhar shaam Mumbai ki baarish suhani hoti h 🌸",
+)
+_JOKES = (
+    "teacher: 'tumhara homework kaha h?'\nstudent: 'sir network slow tha, upload nahi hua' 😂",
+    "dost: 'bhai aaj gym jaana h'\nmain: 'haan kal se pakka' — aur ye kal 2024 se chal rha h 💀",
+    "doctor: 'aapko aaram ki zaroorat h'\npatient: 'par neend to sirf office me aati h' 😅",
+    "mummy: 'phone rakh de, aankhein kharab ho jayengi'\nmain: 'bas 2 min' (3 ghante baad bhi wahi) 👀",
+)
+
+
+async def cmd_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = app_ctx(context)
+    msg = update.effective_message
+    chat = update.effective_chat
+    if msg is None or chat is None:
+        return
+    user = await _register(ctx, update)
+    if user is None or user.blocked:
+        return
+    prompt_text = " ".join(context.args or []).strip() or "kuch cute sa bol de"
+    if not ctx.settings.tts_enabled:
+        await msg.reply_text("abhi voice off h yaar 😅")
+        return
+    async with ctx.convo.lock_for(chat.id):
+        try:
+            async with typing(msg.get_bot(), chat.id):
+                parsed = await ctx.brain.reply(
+                    chat_id=chat.id, user=user, is_group=_is_group(update),
+                    stored_text=prompt_text, sender_name=user.nickname or user.first_name or "User",
+                )
+        except LLMError:
+            await msg.reply_text("abhi gala kharab h yaar, thodi der me bolti hu 😅")
+            return
+        spoken = " ".join(b.text for b in parsed.bubbles if not b.is_code) or "heyy"
+        audio = await text_to_voice(spoken, ctx.settings.tts_voice)
+        if audio:
+            await msg.reply_voice(audio)
+        else:
+            await msg.reply_text(spoken)
+
+
+async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = app_ctx(context)
+    msg = update.effective_message
+    chat = update.effective_chat
+    if msg is None or chat is None:
+        return
+    user = await _register(ctx, update)
+    if user is None or user.blocked:
+        return
+    parsed = parse_reminder_args(context.args or [], ctx.settings.tz_offset_minutes)
+    if parsed is None:
+        await msg.reply_text("aise likh: /remind 30m chai peena  ya  /remind 21:30 dinner")
+        return
+    due_at, text = parsed
+    who = user.nickname or user.first_name or "yaar"
+    await ctx.store.add_reminder(chat.id, user.user_id, who, text, due_at)
+    mins = max(1, int((due_at - time.time()) / 60))
+    await msg.reply_text(f"done {who} ⏰ {mins} min baad yaad dila dungi: {text}")
+
+
+async def cmd_reminders(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = app_ctx(context)
+    msg = update.effective_message
+    if msg is None:
+        return
+    user = await _register(ctx, update)
+    if user is None:
+        return
+    rows = await ctx.store.list_user_reminders(user.user_id)
+    if not rows:
+        await msg.reply_text("koi pending reminder nahi h abhi 🙂")
+        return
+    lines = []
+    for r in rows[:10]:
+        mins = max(1, int((r.due_at - time.time()) / 60))
+        lines.append(f"• {r.text} ({mins}m me)")
+    await msg.reply_text("tere reminders 👇\n" + "\n".join(lines))
+
+
+async def cmd_song(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.effective_message
+    if msg is None:
+        return
+    query = " ".join(context.args or []).strip()
+    if not query:
+        await msg.reply_text("gaane ka naam to likh: /song Kesariya")
+        return
+    res = await search_song(query)
+    if not res:
+        await msg.reply_text("ye gaana nahi mila yaar 😅")
+        return
+    title = res["title"]
+    artist = res["artist"]
+    caption = f"🎵 {title}" + (f" — {artist}" if artist else "") + f"\n▶ YouTube: {res['yt_url']}"
+    if res["preview_url"]:
+        try:
+            await msg.reply_audio(res["preview_url"], title=title, performer=artist, caption=caption)
+            return
+        except TelegramError:
+            pass
+    await msg.reply_text(caption)
+
+
+async def cmd_roast(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = app_ctx(context)
+    msg = update.effective_message
+    chat = update.effective_chat
+    if msg is None or chat is None:
+        return
+    user = await _register(ctx, update)
+    target = " ".join(context.args or []).strip()
+    if not target and msg.reply_to_message and msg.reply_to_message.from_user:
+        target = msg.reply_to_message.from_user.first_name or "dost"
+    if not target and user:
+        target = user.nickname or user.first_name or "bhai"
+    if user:
+        try:
+            async with typing(msg.get_bot(), chat.id):
+                parsed = await ctx.brain.synthetic_reply(
+                    chat_id=chat.id, user=user, is_group=_is_group(update),
+                    instruction=f"'{target}' ko 1-2 line me funny, friendly Hinglish roast kar (bina gaali ke)",
+                )
+            if parsed.bubbles:
+                await msg.reply_text("\n".join(b.text for b in parsed.bubbles))
+                return
+        except LLMError:
+            pass
+    await msg.reply_text(random.choice(_ROASTS).format(name=target))
+
+
+async def cmd_truth(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.effective_message
+    if msg is not None:
+        await msg.reply_text(f"Truth 👀\n{random.choice(_TRUTHS)}")
+
+
+async def cmd_dare(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.effective_message
+    if msg is not None:
+        await msg.reply_text(f"Dare 🔥\n{random.choice(_DARES)}")
+
+
+async def cmd_ship(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.effective_message
+    user = update.effective_user
+    if msg is None or user is None:
+        return
+    args = context.args or []
+    if len(args) >= 2:
+        a, b = args[0], " ".join(args[1:])
+    elif len(args) == 1:
+        a, b = user.first_name or "Tum", args[0]
+    elif msg.reply_to_message and msg.reply_to_message.from_user:
+        a = user.first_name or "Tum"
+        b = msg.reply_to_message.from_user.first_name or "Dost"
+    else:
+        await msg.reply_text("aise likh: /ship Rahul Priya  ya kisi ke msg pe reply karke /ship likh 💕")
+        return
+    pct = random.randint(12, 99)
+    verdict = (
+        "shaadi pakki samjho 💍🔥" if pct >= 85
+        else ("kaafi solid vibe h 💕" if pct >= 60
+              else ("friendzone ka khatra h 😅" if pct >= 35 else "bhai door raho ek dusre se 💀"))
+    )
+    await msg.reply_text(f"💘 {a} + {b} = {pct}%\n{verdict}")
+
+
+async def cmd_shayari(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.effective_message
+    if msg is not None:
+        await msg.reply_text(random.choice(_SHAYARIS))
+
+
+async def cmd_joke(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.effective_message
+    if msg is not None:
+        await msg.reply_text(random.choice(_JOKES))
 
 
 # ------------------------------------------------------------------ admin

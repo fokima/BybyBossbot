@@ -60,6 +60,9 @@ class Settings:
     stt_api_key: str
     stt_base_url: str
     stt_model: str
+    # text-to-speech (edge-tts)
+    tts_enabled: bool
+    tts_voice: str
     # behaviour
     default_persona: str
     history_turns: int
@@ -113,6 +116,8 @@ def load_settings() -> Settings:
         stt_api_key=os.getenv("STT_API_KEY", "").strip(),
         stt_base_url=os.getenv("STT_BASE_URL", "https://api.groq.com/openai/v1/").strip(),
         stt_model=os.getenv("STT_MODEL", "whisper-large-v3").strip(),
+        tts_enabled=_bool("TTS_ENABLED", True),
+        tts_voice=os.getenv("TTS_VOICE", "hi-IN-SwaraNeural").strip() or "hi-IN-SwaraNeural",
         default_persona=os.getenv("DEFAULT_PERSONA", "venu").strip().lower(),
         history_turns=_int("HISTORY_TURNS", 30),
         summarize_after=_int("SUMMARIZE_AFTER", 40),

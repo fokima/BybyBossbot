@@ -27,6 +27,7 @@ from .humanizer import (
 )
 from .llm import LLMError
 from .storage import Store
+from .tools import maybe_live_context, text_to_voice
 
 logger = logging.getLogger("chatbot.conversation")
 
@@ -45,6 +46,7 @@ class Pending:
     user_id: int
     sender_name: str
     image_parts: list[dict[str, Any]] = field(default_factory=list)
+    want_voice: bool = False
 
 
 @dataclass
@@ -108,13 +110,16 @@ class Conversation:
             return
         text = "\n".join(i.text for i in items if i.text)
         images = [p for i in items for p in i.image_parts]
+        want_voice = any(i.want_voice for i in items)
 
         await asyncio.sleep(read_delay(len(text)))
         try:
             async with typing(bot, chat_id):
+                live = await maybe_live_context(text) if text else None
                 parsed = await self.brain.reply(
                     chat_id=chat_id, user=user, is_group=is_group, stored_text=text,
                     sender_name=last.sender_name, image_parts=images or None,
+                    extra_context=live,
                 )
         except LLMError:
             logger.exception("LLM failed for chat %s", chat_id)
@@ -126,8 +131,13 @@ class Conversation:
             for uid in {i.user_id for i in items}:
                 await self.store.touch_user_message(uid)
 
+        for mins, task_text in parsed.reminders:
+            await self.store.add_reminder(
+                chat_id, last.user_id, last.sender_name, task_text, time.time() + mins * 60
+            )
+
         await self.deliver(bot, chat_id, parsed, reply_to=last.message if is_group else None,
-                           react_to=last.message)
+                           react_to=last.message, want_voice=want_voice)
         if user:
             await self.store.set_user_field(user.user_id, "last_bot_at", time.time())
 
@@ -140,6 +150,7 @@ class Conversation:
         reply_to: Message | None = None,
         react_to: Message | None = None,
         reply_markup: InlineKeyboardMarkup | None = None,
+        want_voice: bool = False,
     ) -> None:
         if parsed.reaction and react_to is not None:
             try:
@@ -148,6 +159,22 @@ class Conversation:
                 )
             except TelegramError as exc:
                 logger.debug("reaction failed: %s", exc)
+
+        if want_voice and self.s.tts_enabled and parsed.bubbles and not any(b.is_code for b in parsed.bubbles):
+            spoken = " ".join(b.text for b in parsed.bubbles)
+            audio = await text_to_voice(spoken, self.s.tts_voice)
+            if audio:
+                kwargs: dict[str, Any] = {}
+                if reply_to is not None:
+                    kwargs["reply_to_message_id"] = reply_to.message_id
+                    kwargs["allow_sending_without_reply"] = True
+                if reply_markup is not None:
+                    kwargs["reply_markup"] = reply_markup
+                try:
+                    await bot.send_voice(chat_id, audio, **kwargs)
+                    return
+                except TelegramError as exc:
+                    logger.warning("send_voice failed in %s: %s", chat_id, exc)
 
         for idx, bubble in enumerate(parsed.bubbles):
             delay = typing_delay(bubble.text, self.s.typing_cps, self.s.max_typing_delay)

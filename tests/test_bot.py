@@ -210,6 +210,56 @@ async def test_llm_rotates_keys_on_429() -> None:
     await client.close()
 
 
+def test_parse_reminder_args_and_tag() -> None:
+    from chatbot.reminders import parse_reminder_args
+
+    res = parse_reminder_args(["30m", "chai", "peena"])
+    assert res is not None and res[1] == "chai peena"
+    res2 = parse_reminder_args(["21:30", "dinner"])
+    assert res2 is not None and res2[1] == "dinner"
+    assert parse_reminder_args(["bad"]) is None
+
+    p = parse_reply("ok yaad dila dungi\n[remind:15|paani peena]", "Venu")
+    assert [b.text for b in p.bubbles] == ["ok yaad dila dungi"]
+    assert p.reminders == [(15, "paani peena")]
+
+
+async def test_store_reminders_crud(tmp_path: Path) -> None:
+    import time
+
+    st = Store(tmp_path / "r.db")
+    await st.open()
+    rid = await st.add_reminder(10, 10, "Sumesh", "gym", time.time() - 5)
+    due = await st.due_reminders(time.time())
+    assert len(due) == 1 and due[0].id == rid and due[0].text == "gym"
+    await st.mark_reminder_done(rid)
+    assert await st.due_reminders(time.time()) == []
+    assert await st.list_user_reminders(10) == []
+    await st.close()
+
+
+async def test_fun_commands() -> None:
+    from chatbot.handlers import cmd_dare, cmd_joke, cmd_shayari, cmd_ship, cmd_truth
+
+    sent: list[str] = []
+
+    async def reply_text(text: str, **kw: Any) -> None:
+        sent.append(text)
+
+    upd = SimpleNamespace(
+        effective_user=SimpleNamespace(id=1, first_name="Raj"),
+        effective_message=SimpleNamespace(reply_text=reply_text, reply_to_message=None),
+    )
+    ctx = SimpleNamespace(args=["Raj", "Simran"])
+    await cmd_ship(upd, ctx)  # type: ignore[arg-type]
+    assert "Raj + Simran" in sent[-1]
+    await cmd_truth(upd, ctx)  # type: ignore[arg-type]
+    await cmd_dare(upd, ctx)  # type: ignore[arg-type]
+    await cmd_shayari(upd, ctx)  # type: ignore[arg-type]
+    await cmd_joke(upd, ctx)  # type: ignore[arg-type]
+    assert len(sent) == 5
+
+
 def test_rate_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "3")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))

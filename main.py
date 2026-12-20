@@ -24,6 +24,7 @@ from chatbot.config import load_settings
 from chatbot.conversation import Conversation
 from chatbot.llm import LLMClient
 from chatbot.nudger import run_nudger
+from chatbot.reminders import run_reminders
 from chatbot.storage import Store
 
 logging.basicConfig(
@@ -37,6 +38,16 @@ logger = logging.getLogger("chatbot")
 COMMANDS = [
     BotCommand("start", "baat shuru karo"),
     BotCommand("about", "Venu ke baare me jaano"),
+    BotCommand("voice", "voice note me baat karo"),
+    BotCommand("remind", "reminder set karo"),
+    BotCommand("reminders", "pending reminders dekho"),
+    BotCommand("song", "gaana dhundho"),
+    BotCommand("roast", "funny roast"),
+    BotCommand("truth", "truth question"),
+    BotCommand("dare", "dare challenge"),
+    BotCommand("ship", "compatibility check"),
+    BotCommand("shayari", "Hinglish shayari"),
+    BotCommand("joke", "Hinglish joke"),
     BotCommand("nickname", "tumhe kya bulaye"),
     BotCommand("memory", "Venu ko tumhare baare me kya yaad hai"),
     BotCommand("welcome", "group me new members welcome on/off"),
@@ -102,6 +113,7 @@ def build_app() -> Application:
         with contextlib.suppress(Exception):
             await app.bot.set_my_commands(COMMANDS)
         app.bot_data["nudger"] = asyncio.create_task(run_nudger(ctx, app.bot))
+        app.bot_data["reminders"] = asyncio.create_task(run_reminders(store, app.bot))
         app.bot_data["health_server"] = await _start_health_server()
         me = await app.bot.get_me()
         logger.info("Bot @%s up | model=%s | db=%s", me.username, settings.llm_model,
@@ -113,11 +125,12 @@ def build_app() -> Application:
             server.close()
             with contextlib.suppress(Exception):
                 await server.wait_closed()
-        task = app.bot_data.get("nudger")
-        if task:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+        for key in ("nudger", "reminders"):
+            task = app.bot_data.get(key)
+            if task:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
         await llm.close()
         await store.close()
 
@@ -134,6 +147,16 @@ def build_app() -> Application:
     app.add_handler(CommandHandler("help", h.cmd_help))
     app.add_handler(CommandHandler("about", h.cmd_about))
     app.add_handler(CommandHandler(["venu", "bybybossbot"], h.cmd_call_venu))
+    app.add_handler(CommandHandler("voice", h.cmd_voice))
+    app.add_handler(CommandHandler("remind", h.cmd_remind))
+    app.add_handler(CommandHandler("reminders", h.cmd_reminders))
+    app.add_handler(CommandHandler("song", h.cmd_song))
+    app.add_handler(CommandHandler("roast", h.cmd_roast))
+    app.add_handler(CommandHandler("truth", h.cmd_truth))
+    app.add_handler(CommandHandler("dare", h.cmd_dare))
+    app.add_handler(CommandHandler("ship", h.cmd_ship))
+    app.add_handler(CommandHandler("shayari", h.cmd_shayari))
+    app.add_handler(CommandHandler("joke", h.cmd_joke))
     app.add_handler(CommandHandler("welcome", h.cmd_welcome))
     app.add_handler(CommandHandler("reset", h.cmd_reset))
     app.add_handler(CommandHandler("forget", h.cmd_forget))
