@@ -137,7 +137,7 @@ class Conversation:
             )
 
         await self.deliver(bot, chat_id, parsed, reply_to=last.message if is_group else None,
-                           react_to=last.message, want_voice=want_voice)
+                           react_to=last.message, want_voice=(want_voice or parsed.want_voice))
         if user:
             await self.store.set_user_field(user.user_id, "last_bot_at", time.time())
 

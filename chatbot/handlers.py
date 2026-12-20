@@ -205,9 +205,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await ctx.store.add_message(chat.id, "user", stored, name=sender)
         return
 
-    want_voice = bool(msg.voice or msg.video_note) or bool(
-        re.search(r"\b(voice\s*(note|me|mein)|bol\s*ke\s*suna|audio\s*bhej)\b", body, re.IGNORECASE)
-    )
+    want_voice = bool(msg.voice or msg.video_note)
     ctx.convo.enqueue(
         chat.id,
         Pending(text=stored, message=msg, user_id=user.user_id, sender_name=sender,

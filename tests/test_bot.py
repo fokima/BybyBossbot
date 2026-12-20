@@ -223,6 +223,10 @@ def test_parse_reminder_args_and_tag() -> None:
     assert [b.text for b in p.bubbles] == ["ok yaad dila dungi"]
     assert p.reminders == [(15, "paani peena")]
 
+    pv = parse_reply("heyy kaise ho [voice]", "Venu")
+    assert pv.want_voice is True
+    assert [b.text for b in pv.bubbles] == ["heyy kaise ho"]
+
 
 async def test_store_reminders_crud(tmp_path: Path) -> None:
     import time

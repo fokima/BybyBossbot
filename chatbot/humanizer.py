@@ -14,6 +14,7 @@ MAX_BUBBLES = 4
 _REACT_RE = re.compile(r"^\s*\[react\s*:\s*([^\]\s]+)\s*\]\s*", re.IGNORECASE)
 _STRAY_REACT_RE = re.compile(r"\[react\s*:[^\]]*\]", re.IGNORECASE)
 _REMIND_RE = re.compile(r"\[remind\s*:\s*(\d+)\s*\|\s*([^\]]+?)\s*\]", re.IGNORECASE)
+_VOICE_RE = re.compile(r"\[voice\]", re.IGNORECASE)
 _CODE_RE = re.compile(r"```[a-zA-Z0-9_+-]*\n?(.*?)```", re.DOTALL)
 
 _AI_TELLS = re.compile(
@@ -35,6 +36,7 @@ class ParsedReply:
     reaction: str | None = None
     bubbles: list[Bubble] = field(default_factory=list)
     reminders: list[tuple[int, str]] = field(default_factory=list)
+    want_voice: bool = False
 
 
 def _normalize_emoji(e: str) -> str:
@@ -109,8 +111,10 @@ def parse_reply(raw: str, persona_name: str) -> ParsedReply:
         return ParsedReply()
     reminders = [(max(1, int(m.group(1))), m.group(2).strip()) for m in _REMIND_RE.finditer(cleaned)]
     cleaned = _REMIND_RE.sub("", cleaned).strip()
+    want_voice = bool(_VOICE_RE.search(cleaned))
+    cleaned = _VOICE_RE.sub("", cleaned).strip()
     reaction, text = extract_reaction(cleaned)
-    result = ParsedReply(reaction=reaction, reminders=reminders)
+    result = ParsedReply(reaction=reaction, reminders=reminders, want_voice=want_voice)
     pos = 0
     for m in _CODE_RE.finditer(text):
         for b in _text_to_bubbles(text[pos:m.start()], persona_name):
