@@ -12,6 +12,7 @@ from chatbot.config import load_settings
 from chatbot.handlers import (
     AppCtx,
     _start_keyboard,
+    cmd_call_venu,
     cmd_welcome,
     is_engaged_in_group,
     is_triggered,
@@ -150,6 +151,41 @@ def test_group_engaged_window(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     # [skip] parses to empty reply
     sp = parse_reply("[skip]", "Venu")
     assert sp.reaction is None and sp.bubbles == []
+
+
+async def test_cmd_call_venu_enqueues_and_engages(monkeypatch: pytest.MonkeyPatch,
+                                                tmp_path: Path) -> None:
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    s = load_settings()
+    store = Store(s.db_path)
+    await store.open()
+
+    enqueued: list[tuple[int, str, bool]] = []
+
+    class FakeConvo:
+        def enqueue(self, chat_id: int, item: Any, is_group: bool) -> None:
+            enqueued.append((chat_id, item.text, is_group))
+
+    ctx = AppCtx(settings=s, store=store, brain=None, convo=FakeConvo())  # type: ignore[arg-type]
+    upd = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+        effective_user=SimpleNamespace(id=55, first_name="Raj", username="raj", is_bot=False),
+        effective_message=SimpleNamespace(reply_to_message=None, reply_text=None),
+    )
+    cb_ctx = SimpleNamespace(
+        args=["kya", "haal", "h"],
+        bot=SimpleNamespace(id=1),
+        application=SimpleNamespace(bot_data={"ctx": ctx}),
+    )
+    await cmd_call_venu(upd, cb_ctx)  # type: ignore[arg-type]
+    assert enqueued == [(-1001, "kya haal h", True)]
+    assert (-1001, 55) in ctx.group_engaged
+
+    # Bare /venu or /BybyBossBot with no args defaults to "heyy"
+    cb_ctx.args = []
+    await cmd_call_venu(upd, cb_ctx)  # type: ignore[arg-type]
+    assert enqueued[-1] == (-1001, "heyy", True)
+    await store.close()
 
 
 def test_rate_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

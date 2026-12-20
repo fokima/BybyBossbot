@@ -292,6 +292,43 @@ async def cmd_about(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await msg.reply_text(random_about())
 
 
+async def cmd_call_venu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle /venu or /BybyBossBot (with optional text) as a direct trigger."""
+    ctx = app_ctx(context)
+    msg = update.effective_message
+    chat = update.effective_chat
+    if msg is None or chat is None:
+        return
+    user = await _register(ctx, update)
+    if user is None or user.blocked:
+        return
+    is_group = _is_group(update)
+    if not rate_ok(ctx, user.user_id):
+        if time.time() - ctx.warned.get(user.user_id, 0) > 60:
+            ctx.warned[user.user_id] = time.time()
+            await msg.reply_text("arey arey saans to le le 😅 ek min ruk")
+        return
+
+    body = " ".join(context.args or []).strip()
+    parts: list[str] = []
+    reply = msg.reply_to_message
+    if reply and (reply.text or reply.caption):
+        quoted = (reply.text or reply.caption or "")[:200]
+        who = "tera msg" if reply.from_user and reply.from_user.id == context.bot.id else "ek msg"
+        parts.append(f"(reply to {who}: \"{quoted}\")")
+    parts.append(body or "heyy")
+    stored = " ".join(parts).strip()
+
+    if is_group:
+        ctx.group_engaged[(chat.id, user.user_id)] = time.time()
+    sender = user.nickname or user.first_name or "User"
+    ctx.convo.enqueue(
+        chat.id,
+        Pending(text=stored, message=msg, user_id=user.user_id, sender_name=sender),
+        is_group,
+    )
+
+
 async def on_about_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if query is None:

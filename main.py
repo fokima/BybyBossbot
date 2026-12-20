@@ -133,6 +133,7 @@ def build_app() -> Application:
     app.add_handler(CommandHandler("start", h.cmd_start))
     app.add_handler(CommandHandler("help", h.cmd_help))
     app.add_handler(CommandHandler("about", h.cmd_about))
+    app.add_handler(CommandHandler(["venu", "bybybossbot"], h.cmd_call_venu))
     app.add_handler(CommandHandler("welcome", h.cmd_welcome))
     app.add_handler(CommandHandler("reset", h.cmd_reset))
     app.add_handler(CommandHandler("forget", h.cmd_forget))
