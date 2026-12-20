@@ -21,9 +21,41 @@ _LIVE_RE = re.compile(
 )
 
 
+_TTS_PROMPT = (
+    "Convert this Roman Hinglish chat message into spoken Hindi-English for a Hindi TTS voice. "
+    "Write EVERY Hindi word in Devanagari script (including मैं, हूँ, है, नहीं, फिर, कर, रही, रहा, क्या, तो, और, भी, हो, जाती, पी). "
+    "Only keep genuine English words (like coffee, shift, movie, sorry, ok) in English. "
+    'Example: "fir kya hua, main abhi coffee pi rhi hu, nhi to late ho jati" -> '
+    '"फिर क्या हुआ, मैं अभी coffee पी रही हूँ, नहीं तो late हो जाती". '
+    "Output ONLY the final text.\n\n"
+)
+
+
+def clean_tts_text(text: str) -> str:
+    """Strip emojis/pictographs while preserving Devanagari matras and English punctuation."""
+    return re.sub(r"[\U00010000-\U0010ffff\u2600-\u27bf]", "", text).strip()
+
+
+async def prepare_voice_text(text: str, llm: Any = None) -> str:
+    """Convert Roman Hinglish into Devanagari-Hindi + English so hi-IN TTS speaks naturally."""
+    cleaned = clean_tts_text(text)
+    if not cleaned or llm is None:
+        return cleaned
+    try:
+        out = await llm.chat(
+            [{"role": "user", "content": _TTS_PROMPT + cleaned}],
+            temperature=0.0,
+            max_tokens=250,
+        )
+        return clean_tts_text(out) or cleaned
+    except Exception as exc:
+        logger.debug("TTS transliteration failed: %s", exc)
+        return cleaned
+
+
 async def text_to_voice(text: str, voice: str = "hi-IN-SwaraNeural") -> bytes | None:
-    """Synthesize Hinglish/Hindi text into MP3 audio bytes using edge-tts."""
-    clean = re.sub(r"[^\w\s.,?!'\"-]", " ", text, flags=re.UNICODE).strip()
+    """Synthesize Hindi/Hinglish text into MP3 audio bytes using edge-tts."""
+    clean = clean_tts_text(text)
     if not clean:
         return None
     try:

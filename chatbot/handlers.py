@@ -23,7 +23,7 @@ from .media import describe_non_text, photo_parts, transcribe_voice
 from .personas import get_persona, random_about
 from .reminders import parse_reminder_args
 from .storage import Store, UserRow
-from .tools import search_song, text_to_voice
+from .tools import prepare_voice_text, search_song, text_to_voice
 
 logger = logging.getLogger("chatbot.handlers")
 
@@ -557,7 +557,8 @@ async def cmd_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await msg.reply_text("abhi gala kharab h yaar, thodi der me bolti hu 😅")
             return
         spoken = " ".join(b.text for b in parsed.bubbles if not b.is_code) or "heyy"
-        audio = await text_to_voice(spoken, ctx.settings.tts_voice)
+        tts_input = await prepare_voice_text(spoken, ctx.brain.llm)
+        audio = await text_to_voice(tts_input, ctx.settings.tts_voice)
         if audio:
             await msg.reply_voice(audio)
         else:

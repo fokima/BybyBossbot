@@ -27,7 +27,7 @@ from .humanizer import (
 )
 from .llm import LLMError
 from .storage import Store
-from .tools import maybe_live_context, text_to_voice
+from .tools import maybe_live_context, prepare_voice_text, text_to_voice
 
 logger = logging.getLogger("chatbot.conversation")
 
@@ -162,7 +162,8 @@ class Conversation:
 
         if want_voice and self.s.tts_enabled and parsed.bubbles and not any(b.is_code for b in parsed.bubbles):
             spoken = " ".join(b.text for b in parsed.bubbles)
-            audio = await text_to_voice(spoken, self.s.tts_voice)
+            tts_input = await prepare_voice_text(spoken, self.brain.llm)
+            audio = await text_to_voice(tts_input, self.s.tts_voice)
             if audio:
                 kwargs: dict[str, Any] = {}
                 if reply_to is not None:

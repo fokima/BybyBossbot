@@ -228,6 +228,13 @@ def test_parse_reminder_args_and_tag() -> None:
     assert [b.text for b in pv.bubbles] == ["heyy kaise ho"]
 
 
+def test_clean_tts_text_preserves_devanagari_matras() -> None:
+    from chatbot.tools import clean_tts_text
+
+    sample = "फिर क्या हुआ यार, मैं coffee पी रही हूँ 🌸✨"
+    assert clean_tts_text(sample) == "फिर क्या हुआ यार, मैं coffee पी रही हूँ"
+
+
 async def test_store_reminders_crud(tmp_path: Path) -> None:
     import time
 
