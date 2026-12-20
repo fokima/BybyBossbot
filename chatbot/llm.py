@@ -29,7 +29,9 @@ class LLMClient:
         max_tokens: int = 1024,
         timeout: float = 60.0,
     ) -> None:
-        self.api_key = api_key
+        self.api_keys = [k.strip() for k in api_key.split(",") if k.strip()]
+        self.api_key = self.api_keys[0] if self.api_keys else ""
+        self._key_idx = 0
         self.base_url = base_url.rstrip("/") + "/"
         self.model = model
         self.fallback_model = fallback_model
@@ -54,17 +56,23 @@ class LLMClient:
             models.append(self.fallback_model)
 
         last_err: Exception | None = None
+        max_attempts = max(retries + 1, len(self.api_keys))
         for mdl in models:
-            for attempt in range(retries + 1):
+            for attempt in range(max_attempts):
                 try:
                     return await self._call(mdl, messages, temperature, max_tokens)
                 except LLMError as exc:
                     last_err = exc
                     msg = str(exc)
-                    retryable = any(code in msg for code in ("429", "500", "502", "503", "504"))
+                    key_err = any(code in msg for code in ("429", "401", "403"))
+                    retryable = key_err or any(code in msg for code in ("500", "502", "503", "504"))
                     logger.warning("LLM %s attempt %d failed: %s", mdl, attempt + 1, msg[:300])
                     if not retryable:
                         break
+                    if key_err and len(self.api_keys) > 1:
+                        self._key_idx = (self._key_idx + 1) % len(self.api_keys)
+                        logger.info("Rotating to LLM API key #%d", self._key_idx + 1)
+                        continue
                     await asyncio.sleep(1.5 * (attempt + 1))
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
                     last_err = exc
@@ -85,10 +93,11 @@ class LLMClient:
             "temperature": self.temperature if temperature is None else temperature,
             "max_tokens": max_tokens or self.max_tokens,
         }
+        key = self.api_keys[self._key_idx] if self.api_keys else ""
         resp = await self._http.post(
             self.base_url + "chat/completions",
             json=payload,
-            headers={"Authorization": f"Bearer {self.api_key}"},
+            headers={"Authorization": f"Bearer {key}"},
         )
         if resp.status_code >= 400:
             raise LLMError(f"HTTP {resp.status_code}: {resp.text[:500]}")

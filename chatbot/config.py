@@ -84,13 +84,23 @@ class Settings:
     admin_ids: set[int] = field(default_factory=set)
 
 
+def _llm_keys() -> str:
+    seen: list[str] = []
+    for var in ("LLM_API_KEY", "LLM_API_KEYS", "GEMINI_API_KEY"):
+        for part in os.getenv(var, "").replace(";", ",").split(","):
+            k = part.strip()
+            if k and k not in seen:
+                seen.append(k)
+    return ",".join(seen)
+
+
 def load_settings() -> Settings:
     data_dir = Path(os.getenv("DATA_DIR", str(BASE_DIR / "data"))).resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
     model = os.getenv("LLM_MODEL", "gemini-3.5-flash-lite").strip()
     return Settings(
         bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
-        llm_api_key=(os.getenv("LLM_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip(),
+        llm_api_key=_llm_keys(),
         llm_base_url=os.getenv(
             "LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"
         ).strip(),

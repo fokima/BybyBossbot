@@ -188,6 +188,28 @@ async def test_cmd_call_venu_enqueues_and_engages(monkeypatch: pytest.MonkeyPatc
     await store.close()
 
 
+async def test_llm_rotates_keys_on_429() -> None:
+    import httpx
+    from chatbot.llm import LLMClient
+
+    seen_auth: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        auth = request.headers.get("Authorization", "")
+        seen_auth.append(auth)
+        if auth == "Bearer k1":
+            return httpx.Response(429, text="rate limit")
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok yaar"}}]})
+
+    client = LLMClient(api_key="k1,k2", base_url="https://example.com/v1/", model="m1")
+    await client._http.aclose()
+    client._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    out = await client.chat([{"role": "user", "content": "hi"}])
+    assert out == "ok yaar"
+    assert seen_auth == ["Bearer k1", "Bearer k2"]
+    await client.close()
+
+
 def test_rate_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "3")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
